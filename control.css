@@ -1,0 +1,10 @@
+/* UDC control panel — réutilise les composants base.css (.sect/.fld/.btn). Styles minimaux. */
+.udc-panel .sect { margin-bottom: 16px; }
+.udc-panel .sect-title {
+    font-size: 0.78em; color: var(--text-muted); margin-bottom: 8px;
+    text-transform: uppercase; letter-spacing: 0.05em;
+}
+.udc-panel .fld-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.udc-panel .fld { display: flex; flex-direction: column; gap: 4px; }
+.udc-panel .fld > span { font-size: 0.85em; color: var(--text-muted); }
+.udc-panel code { font-family: var(--font-mono); }

@@ -1,0 +1,8 @@
+{
+  "published_at": "2026-05-30",
+  "changes": [
+    "Convertisseur universel (up/down/cross) : adapte n'importe quelle entrée vidéo vers un format de sortie cible (résolution, frame rate, chroma)."
+  ],
+  "fixes": [],
+  "known_bugs": []
+}

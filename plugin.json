@@ -1,0 +1,26 @@
+{
+  "type": "udc",
+  "label": "UDC",
+  "version": "0.1.0",
+  "adapts_input": true,
+  "description": "Convertisseur universel (up/down/cross) : adapte n'importe quelle entrée vidéo vers un format de sortie cible — résolution, frame rate, chroma et colorimétrie. Format de sortie réglable à chaud.",
+  "nav": { "section": "traitements", "label": "Traitements", "route": "/traitements/udc", "order": 35 },
+  "script_template": "script.py",
+  "ui": { "control_html": "control.html", "control_js": "control.js", "control_css": "control.css" },
+  "deploy_defaults": {
+    "input_shm": null, "input_format": null,
+    "width": 1280, "height": 720, "fps": 25, "scan": "p",
+    "chroma": "422", "colorimetry": "709"
+  },
+  "wiring": {
+    "produces": [
+      { "essence": "video", "shm": "{hostname}_udc" }
+    ],
+    "consumes": [
+      { "essence": "video", "state_field": "input_shm", "label": "Source vidéo" }
+    ],
+    "mode": "hot-wire",
+    "state_endpoint": "/state"
+  },
+  "control": { "endpoints": ["/state", "/params", "/input"] }
+}
