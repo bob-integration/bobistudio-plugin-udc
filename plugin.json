@@ -1,6 +1,7 @@
 {
   "type": "udc",
   "label": "UDC",
+  "badge": { "label": "UDC", "class": "mode-corrector" },
   "version": "0.1.0",
   "adapts_input": true,
   "description": "Convertisseur universel (up/down/cross) : adapte n'importe quelle entrée vidéo vers un format de sortie cible — résolution, frame rate, chroma et colorimétrie. Format de sortie réglable à chaud.",
