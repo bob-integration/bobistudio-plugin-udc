@@ -43,7 +43,7 @@ def _bpp(chroma):
     return 1.0 + 2.0 / (cw * ch)   # 1.5 / 2.0 / 3.0
 
 V_HEADER_SIZE = 64
-V_RING_SIZE   = 10
+V_RING_SIZE   = CONFIG.get("shm_video_ring", 10)
 
 def _frame_size(w, h, chroma):
     cw, ch = _CHROMA_DIV[_norm_chroma(chroma)]
