@@ -1,3 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 BOBI SAS, France
+# Auteur : Cyril Mazouer, pour le compte de BOBI SAS
+# Distribué sous licence GNU GPL v3 (ou ultérieure) ; voir le fichier LICENSE.
+
 # ─────────────────────────────────────────────────────────────────────────────
 # UDC plugin — Up/Down/Cross converter. Adapte n'importe quelle entrée vidéo du
 # pipeline MXL vers un format de SORTIE cible : résolution (up/down), frame rate
@@ -25,6 +30,16 @@ SHM_OUT = CONFIG.get("shm_out") or (HOSTNAME + "_udc")
 # ─── Tables format partagées (miroir de app/scripts.py) ─────
 _CHROMA_DIV = {{"420": (2, 2), "422": (2, 1), "444": (1, 1)}}
 _PIX_FMT    = {{"420": "yuv420p", "422": "yuv422p", "444": "yuv444p"}}
+# Profondeur du pipeline shm 8/10/12 bits (entrée ET sortie partagent la même profondeur).
+BIT_DEPTH = int(CONFIG.get("bit_depth") or 8)
+_DEEP = BIT_DEPTH >= 10
+_BPS  = 2 if _DEEP else 1
+_SUF  = (("12le" if BIT_DEPTH >= 12 else "10le") if _DEEP else "")
+_BLACK_B = (16 << (BIT_DEPTH - 8)).to_bytes(_BPS, "little")
+_NEUT_B  = (1 << (BIT_DEPTH - 1)).to_bytes(_BPS, "little")
+
+def _pixfmt(chroma):
+    return _PIX_FMT[_norm_chroma(chroma)] + _SUF
 # Colorimétrie nommée → (primaries, trc, colorspace) ffmpeg. "" = auto.
 _COLO = {{
     "709":     ("bt709",    "bt709",        "bt709"),
@@ -47,7 +62,7 @@ V_RING_SIZE   = CONFIG.get("shm_video_ring", 10)
 
 def _frame_size(w, h, chroma):
     cw, ch = _CHROMA_DIV[_norm_chroma(chroma)]
-    return w * h + 2 * (w // cw) * (h // ch)
+    return (w * h + 2 * (w // cw) * (h // ch)) * _BPS
 
 # ─── État runtime (tout hot-mutable sous state_lock) ─────────
 def _norm_out(src):
@@ -199,8 +214,8 @@ def input_layout(file_size, input_format):
     # Le descripteur est honoré s'il correspond EXACTEMENT au contenu du shm.
     if w > 0 and h > 0 and _frame_size(w, h, chroma) == in_frame_size:
         return w, h, chroma, fps, in_frame_size
-    # Sinon : déduit en 16:9 depuis le nombre de pixels (bpp supposé du chroma).
-    px = int(in_frame_size / bpp)
+    # Sinon : déduit en 16:9 depuis le nombre de pixels (bpp samples × octets/échantillon).
+    px = int(in_frame_size / (bpp * _BPS))
     if px <= 0:
         return None
     h2 = int(round(math.sqrt(px * 9 / 16))); h2 -= h2 % 2
@@ -212,14 +227,14 @@ def input_layout(file_size, input_format):
 # ─── Moteur de conversion ffmpeg ────────────────────────────
 def build_ffmpeg(in_w, in_h, in_chroma, in_fps, out):
     """rawvideo(in) → scale/fps/pix_fmt/color → rawvideo(out) sur stdout."""
-    out_pix = _PIX_FMT[out["chroma"]]
+    out_pix = _pixfmt(out["chroma"])
     vf = []
     if (out["width"], out["height"]) != (in_w, in_h):
         vf.append(f"scale={{out['width']}}:{{out['height']}}:flags=bicubic")
     if out["fps"] != in_fps:
         vf.append(f"fps={{out['fps']}}")
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error",
-           "-f", "rawvideo", "-pix_fmt", _PIX_FMT[in_chroma],
+           "-f", "rawvideo", "-pix_fmt", _pixfmt(in_chroma),
            "-s", f"{{in_w}}x{{in_h}}", "-r", str(in_fps), "-i", "pipe:0"]
     if vf:
         cmd += ["-vf", ",".join(vf)]
@@ -363,7 +378,7 @@ def main():
             if now >= black_next:
                 ow, oh, oc = out["width"], out["height"], out["chroma"]
                 cw, ch = _CHROMA_DIV[oc]
-                black = b"\x10" * (ow * oh) + b"\x80" * (2 * (ow // cw) * (oh // ch))
+                black = _BLACK_B * (ow * oh) + _NEUT_B * (2 * (ow // cw) * (oh // ch))
                 write_out(black, out_frame_size)
                 black_next = now + interval
             time.sleep(0.005)
