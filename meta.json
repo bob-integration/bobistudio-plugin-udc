@@ -1,9 +1,11 @@
 {
-  "version": "0.1.2",
-  "date": "2026-06-02",
+  "version": "0.2.0",
+  "date": "2026-06-05",
   "changes": {
     "Nouveautés": [
-      "Profondeur de bits du pipeline shm configurable 8/10/12 bits — pilotée par Réglages → MXL « Profondeur du pipeline shm » (force8 par défaut : 8 bits, comportement inchangé ; suivi du format : frames 10/12 bits stockées sur 16 bits, ×2 mémoire)."
+      "Exécution sous Docker (runtime compute : image bobi-compute, agent-in-container + réseau macvlan, /dev/shm bind-monté). Le type devient docker-only — créé via Réglages → Déploiement → Nœuds sur un nœud compute (plus de vaisseau LXC).",
+      "Moteur de conversion réécrit en numpy pur (plus de ffmpeg) : rééchantillonnage bilinéaire des plans Y/U/V (résolution + chroma) et conversion de cadence sample-and-hold (fps). Aucune dépendance ffmpeg → tourne sur l'image bobi-compute telle quelle.",
+      "Recentrage sur la conversion GÉOMÉTRIQUE (résolution / frame rate / chroma 4:2:0-4:2:2-4:4:4). La conversion d'espace colorimétrique est RETIRÉE de l'UDC (elle n'était que de la signalisation, perdue en rawvideo→shm) : elle fera l'objet d'un plugin dédié."
     ],
     "Corrections": [],
     "Bugs connus": []

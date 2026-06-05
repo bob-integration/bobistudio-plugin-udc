@@ -10,9 +10,6 @@ window.MXLPlugins = window.MXLPlugins || {};
 window.MXLPlugins.udc = (function () {
     let EL = null, VMID = null, TOAST = () => {}, poll = null, formats = [];
 
-    const COLO = [['709', 'BT.709'], ['2020', 'BT.2020'], ['2020pq', 'BT.2020 PQ (HDR)'],
-                  ['2020hlg', 'BT.2020 HLG (HDR)'], ['601', 'BT.601']];
-
     const api = (path, body) => fetch(`/api/containers/${VMID}/plugin${path}`, {
         method: body === undefined ? 'GET' : 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -31,19 +28,17 @@ window.MXLPlugins.udc = (function () {
                     label: p[0] || '', w: parseInt(p[1]) || 0, h: parseInt(p[2]) || 0,
                     fps: parseFloat(p[3]) || 25,
                     chroma: ['420', '422', '444'].includes(p[5]) ? p[5] : '422',
-                    colorimetry: (p[7] || '709').toLowerCase(),
                 };
             }).filter(f => f.label && f.w && f.h);
         } catch (e) { formats = []; }
     }
 
     function buildSelects(out) {
-        const presetSel = q('.udc-preset'), coloSel = q('.udc-colo');
-        if (!presetSel || !coloSel) return;
+        const presetSel = q('.udc-preset');
+        if (!presetSel) return;
         const opts = formats.map(f =>
-            `<option value="${f.w}x${f.h}@${f.fps}/${f.chroma}" data-w="${f.w}" data-h="${f.h}" data-fps="${f.fps}" data-chroma="${f.chroma}" data-colo="${f.colorimetry}">${f.label}</option>`);
+            `<option value="${f.w}x${f.h}@${f.fps}/${f.chroma}" data-w="${f.w}" data-h="${f.h}" data-fps="${f.fps}" data-chroma="${f.chroma}">${f.label}</option>`);
         presetSel.innerHTML = opts.join('');
-        coloSel.innerHTML = COLO.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
         // Pré-sélectionne le format courant ; sinon ajoute une option « (courant) ».
         const want = `${out.width}x${out.height}@${out.fps}/${out.chroma}`;
         const match = Array.from(presetSel.options).find(o => o.value === want);
@@ -52,15 +47,9 @@ window.MXLPlugins.udc = (function () {
             const o = document.createElement('option');
             o.value = want; o.textContent = `${out.width}×${out.height}@${out.fps} ${chromaTxt(out.chroma)} (courant)`;
             o.dataset.w = out.width; o.dataset.h = out.height; o.dataset.fps = out.fps;
-            o.dataset.chroma = out.chroma; o.dataset.colo = out.colorimetry;
+            o.dataset.chroma = out.chroma;
             presetSel.insertBefore(o, presetSel.firstChild); presetSel.value = want;
         }
-        coloSel.value = out.colorimetry || '709';
-        // Aligner la colorimétrie sur le preset choisi (surcharge manuelle possible).
-        presetSel.onchange = () => {
-            const op = presetSel.selectedOptions[0];
-            if (op && op.dataset.colo) coloSel.value = op.dataset.colo;
-        };
     }
 
     function renderInput(st) {
@@ -75,7 +64,7 @@ window.MXLPlugins.udc = (function () {
 
     function renderOutCur(out) {
         const el = q('.udc-outcur');
-        if (el) el.textContent = `Sortie courante : ${out.width}×${out.height}@${out.fps} · ${chromaTxt(out.chroma)} · ${out.colorimetry}`;
+        if (el) el.textContent = `Sortie courante : ${out.width}×${out.height}@${out.fps} · ${chromaTxt(out.chroma)}`;
     }
 
     async function refresh({ rebuild = false } = {}) {
@@ -88,13 +77,12 @@ window.MXLPlugins.udc = (function () {
     }
 
     async function apply() {
-        const presetSel = q('.udc-preset'), coloSel = q('.udc-colo'), msg = q('.udc-msg');
+        const presetSel = q('.udc-preset'), msg = q('.udc-msg');
         const o = presetSel && presetSel.selectedOptions[0];
         if (!o) return;
         const body = {
             width: parseInt(o.dataset.w) || 1280, height: parseInt(o.dataset.h) || 720,
             fps: parseFloat(o.dataset.fps) || 25, chroma: o.dataset.chroma || '422',
-            colorimetry: (coloSel && coloSel.value) || '709',
         };
         try {
             const r = await api('/params', body);

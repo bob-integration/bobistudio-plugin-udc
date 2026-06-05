@@ -2,13 +2,14 @@
   "license": "GPL-3.0-or-later",
   "type": "udc",
   "label": "UDC",
+  "runtime": "docker",
   "badge": {
     "label": "UDC",
     "class": "mode-corrector"
   },
-  "version": "0.1.2",
+  "version": "0.2.0",
   "adapts_input": true,
-  "description": "Convertisseur universel (up/down/cross) : adapte n'importe quelle entrée vidéo vers un format de sortie cible — résolution, frame rate, chroma et colorimétrie. Format de sortie réglable à chaud.",
+  "description": "Convertisseur géométrique (up/down/cross) : adapte n'importe quelle entrée vidéo vers un format de sortie cible — résolution, frame rate et chroma (4:2:0/4:2:2/4:4:4). Moteur numpy pur. Format de sortie réglable à chaud. La conversion d'espace colorimétrique est hors périmètre (plugin séparé à venir).",
   "nav": {
     "section": "traitements",
     "label": "Traitements",
@@ -28,8 +29,7 @@
     "height": 720,
     "fps": 25,
     "scan": "p",
-    "chroma": "422",
-    "colorimetry": "709"
+    "chroma": "422"
   },
   "wiring": {
     "produces": [

@@ -4,21 +4,22 @@
 # Distribué sous licence GNU GPL v3 (ou ultérieure) ; voir le fichier LICENSE.
 
 # ─────────────────────────────────────────────────────────────────────────────
-# UDC plugin — Up/Down/Cross converter. Adapte n'importe quelle entrée vidéo du
-# pipeline MXL vers un format de SORTIE cible : résolution (up/down), frame rate
-# (cross), chroma (4:2:0/4:2:2/4:4:4) et colorimétrie. Moteur ffmpeg rawvideo→rawvideo.
+# UDC plugin — Up/Down/Cross converter GÉOMÉTRIQUE. Adapte n'importe quelle entrée
+# vidéo du pipeline MXL vers un format de SORTIE cible : résolution (up/down),
+# frame rate (cross) et chroma (4:2:0/4:2:2/4:4:4). Moteur numpy pur (pas de ffmpeg) :
+# rééchantillonnage bilinéaire des plans Y/U/V + conversion de cadence sample-and-hold.
 #   Entrée : input_shm (câblable à chaud) ; le format d'entrée est INJECTÉ au câblage
 #            (input_format), avec repli auto-détection depuis la taille du shm.
 #   Sortie : {hostname}_udc ; format réglable À CHAUD via :8082/params.
-#   HDR / tone-mapping : hors périmètre (la colorimétrie ne pose que les flags de
-#   signalisation). Point d'extension : ajouter un filtre zscale/tonemap ici.
+#   La CONVERSION D'ESPACE COLORIMÉTRIQUE (709/2020/HDR) est HORS périmètre : c'est
+#   un plugin séparé (l'UDC ne fait que du géométrique). Voir les idées produit.
 #
 # Template str.format : SEULS {config} / {hostname} / {plugin_version} sont des
 # placeholders. TOUTE autre accolade littérale doit être doublée {{ }}.
 # ─────────────────────────────────────────────────────────────────────────────
-import mmap, struct, time, threading, json, os, signal, subprocess, math
-from collections import deque
+import mmap, struct, time, threading, json, os, signal, math
 from http.server import HTTPServer, BaseHTTPRequestHandler
+import numpy as np
 
 # ─── Config injectée (contrat plugin) ───────────────────────
 CONFIG         = {config}
@@ -29,25 +30,14 @@ SHM_OUT = CONFIG.get("shm_out") or (HOSTNAME + "_udc")
 
 # ─── Tables format partagées (miroir de app/scripts.py) ─────
 _CHROMA_DIV = {{"420": (2, 2), "422": (2, 1), "444": (1, 1)}}
-_PIX_FMT    = {{"420": "yuv420p", "422": "yuv422p", "444": "yuv444p"}}
 # Profondeur du pipeline shm 8/10/12 bits (entrée ET sortie partagent la même profondeur).
 BIT_DEPTH = int(CONFIG.get("bit_depth") or 8)
 _DEEP = BIT_DEPTH >= 10
 _BPS  = 2 if _DEEP else 1
-_SUF  = (("12le" if BIT_DEPTH >= 12 else "10le") if _DEEP else "")
+_NP_DT = np.uint16 if _DEEP else np.uint8
+_MAXV  = (1 << BIT_DEPTH) - 1
 _BLACK_B = (16 << (BIT_DEPTH - 8)).to_bytes(_BPS, "little")
 _NEUT_B  = (1 << (BIT_DEPTH - 1)).to_bytes(_BPS, "little")
-
-def _pixfmt(chroma):
-    return _PIX_FMT[_norm_chroma(chroma)] + _SUF
-# Colorimétrie nommée → (primaries, trc, colorspace) ffmpeg. "" = auto.
-_COLO = {{
-    "709":     ("bt709",    "bt709",        "bt709"),
-    "2020":    ("bt2020",   "bt2020-10",    "bt2020nc"),
-    "2020pq":  ("bt2020",   "smpte2084",    "bt2020nc"),
-    "2020hlg": ("bt2020",   "arib-std-b67", "bt2020nc"),
-    "601":     ("smpte170m", "bt709",       "smpte170m"),
-}}
 
 def _norm_chroma(c):
     c = str(c or "422")
@@ -73,7 +63,6 @@ def _norm_out(src):
     return {{
         "width": w, "height": h, "fps": fps,
         "chroma": _norm_chroma(src.get("chroma")),
-        "colorimetry": str(src.get("colorimetry") or "709").strip().lower(),
     }}
 
 state_lock = threading.Lock()
@@ -147,7 +136,7 @@ class ControlHandler(BaseHTTPRequestHandler):
             # Réglage du format de SORTIE à chaud → rebuild du pipeline interne.
             with state_lock:
                 merged = dict(state["out"])
-                for k in ("width", "height", "fps", "chroma", "colorimetry"):
+                for k in ("width", "height", "fps", "chroma"):
                     if k in (body or {{}}):
                         merged[k] = body[k]
                 state["out"] = _norm_out(merged)
@@ -224,32 +213,54 @@ def input_layout(file_size, input_format):
         return None
     return w2, h2, chroma, fps, _frame_size(w2, h2, chroma)
 
-# ─── Moteur de conversion ffmpeg ────────────────────────────
-def build_ffmpeg(in_w, in_h, in_chroma, in_fps, out):
-    """rawvideo(in) → scale/fps/pix_fmt/color → rawvideo(out) sur stdout."""
-    out_pix = _pixfmt(out["chroma"])
-    vf = []
-    if (out["width"], out["height"]) != (in_w, in_h):
-        vf.append(f"scale={{out['width']}}:{{out['height']}}:flags=bicubic")
-    if out["fps"] != in_fps:
-        vf.append(f"fps={{out['fps']}}")
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error",
-           "-f", "rawvideo", "-pix_fmt", _pixfmt(in_chroma),
-           "-s", f"{{in_w}}x{{in_h}}", "-r", str(in_fps), "-i", "pipe:0"]
-    if vf:
-        cmd += ["-vf", ",".join(vf)]
-    cmd += ["-pix_fmt", out_pix]
-    colo = _COLO.get(out["colorimetry"])
-    if colo:
-        cmd += ["-color_primaries", colo[0], "-color_trc", colo[1], "-colorspace", colo[2]]
-    cmd += ["-f", "rawvideo", "pipe:1"]
-    return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL)
+# ─── Moteur de conversion numpy (géométrique pur) ───────────
+def _resize_plane(plane, th, tw):
+    """Rééchantillonnage bilinéaire, dtype-safe (uint8/uint16). plane (h,w) → (th,tw)."""
+    sh, sw = plane.shape
+    if sh == th and sw == tw:
+        return plane
+    src = plane.astype(np.float32)
+    ys = (np.arange(th) + 0.5) * (sh / th) - 0.5
+    xs = (np.arange(tw) + 0.5) * (sw / tw) - 0.5
+    y0 = np.floor(ys).astype(np.int64); x0 = np.floor(xs).astype(np.int64)
+    wy = (ys - y0).astype(np.float32); wx = (xs - x0).astype(np.float32)
+    y0c = np.clip(y0, 0, sh - 1); y1c = np.clip(y0 + 1, 0, sh - 1)
+    x0c = np.clip(x0, 0, sw - 1); x1c = np.clip(x0 + 1, 0, sw - 1)
+    a = src[np.ix_(y0c, x0c)]; b = src[np.ix_(y0c, x1c)]
+    c = src[np.ix_(y1c, x0c)]; d = src[np.ix_(y1c, x1c)]
+    top = a * (1.0 - wx)[None, :] + b * wx[None, :]
+    bot = c * (1.0 - wx)[None, :] + d * wx[None, :]
+    res = top * (1.0 - wy)[:, None] + bot * wy[:, None]
+    return res.clip(0, _MAXV).round().astype(_NP_DT)
 
-engine_gen = 0   # incrémenté à chaque (re)build : les threads enfants s'arrêtent quand il change
+def convert_frame(raw, in_w, in_h, in_chroma, out):
+    """YUV planar (in_chroma) → YUV planar (chroma/résolution de sortie). Géométrique pur :
+    on redimensionne chaque plan vers sa grille de sortie ; redimensionner les plans chroma
+    vers la nouvelle grille sous-échantillonnée RÉALISE la conversion de chroma."""
+    icw, ich = _CHROMA_DIV[in_chroma]
+    ocw, och = _CHROMA_DIV[_norm_chroma(out["chroma"])]
+    ow, oh = int(out["width"]), int(out["height"])
+    yb  = in_w * in_h
+    uvw, uvh = in_w // icw, in_h // ich
+    uvb = uvw * uvh
+    arr = np.frombuffer(raw, dtype=_NP_DT)
+    if arr.size < yb + 2 * uvb:
+        return None
+    plane_y = arr[0:yb].reshape(in_h, in_w)
+    plane_u = arr[yb:yb + uvb].reshape(uvh, uvw)
+    plane_v = arr[yb + uvb:yb + 2 * uvb].reshape(uvh, uvw)
+    out_y = _resize_plane(plane_y, oh, ow)
+    out_u = _resize_plane(plane_u, oh // och, ow // ocw)
+    out_v = _resize_plane(plane_v, oh // och, ow // ocw)
+    return out_y.tobytes() + out_u.tobytes() + out_v.tobytes()
 
-def feeder(my_gen, proc, in_path, in_frame_size):
-    """Lit le ring d'entrée et pousse les frames fraîches dans ffmpeg stdin."""
+engine_gen = 0   # incrémenté à chaque (re)build : le worker s'arrête quand il change
+
+def worker(my_gen, in_path, layout, out, out_frame_size):
+    """Lit le ring d'entrée, convertit en numpy à l'arrivée des frames fraîches, et émet
+    à la cadence de SORTIE (sample-and-hold) → up/down (résolution), cross (fps) et chroma.
+    La conversion ne tourne qu'à l'arrivée d'une nouvelle frame ; l'émission est cadencée."""
+    in_w, in_h, in_chroma, in_fps, in_frame_size = layout
     f = m = None
     try:
         f = open(in_path, "r+b")
@@ -257,66 +268,61 @@ def feeder(my_gen, proc, in_path, in_frame_size):
     except Exception:
         return
     last_index = 0
+    cached = None
+    interval = 1.0 / max(1, int(out["fps"]))
+    next_t = time.time()
+    last = time.time(); cnt = 0
     try:
-        while engine_gen == my_gen and proc.poll() is None:
+        while engine_gen == my_gen:
             try:
                 fi, ts = struct.unpack("QQ", m[0:16])
             except Exception:
                 break
-            if fi != 0 and fi > last_index:
+            if fi != 0 and fi != last_index:
                 last_index = fi
                 slot = fi % V_RING_SIZE
                 off = V_HEADER_SIZE + slot * in_frame_size
                 try:
-                    proc.stdin.write(bytes(m[off:off + in_frame_size]))
-                    proc.stdin.flush()
+                    raw = bytes(m[off:off + in_frame_size])
+                    conv = convert_frame(raw, in_w, in_h, in_chroma, out)
+                    if conv is not None and len(conv) == out_frame_size:
+                        cached = conv
                 except Exception:
-                    break
-            else:
-                time.sleep(0.002)
+                    pass
+            now = time.time()
+            if cached is not None and now >= next_t:
+                write_out(cached, out_frame_size)
+                next_t += interval
+                if next_t < now:           # on a pris du retard → recale sans rafale
+                    next_t = now + interval
+                cnt += 1
+                if cnt >= 25:
+                    with metrics_lock:
+                        metrics["fps"] = round(cnt / (now - last), 1) if now > last else 0.0
+                        metrics["frame_index"] = out_idx
+                    last = now; cnt = 0
+            time.sleep(0.002)
     finally:
         try: m.close(); f.close()
         except Exception: pass
-
-def reader(my_gen, proc, out_frame_size):
-    """Lit les frames converties de ffmpeg stdout → ring de sortie."""
-    last = time.time(); cnt = 0
-    while engine_gen == my_gen and proc.poll() is None:
-        try:
-            buf = proc.stdout.read(out_frame_size)
-        except Exception:
-            break
-        if not buf or len(buf) < out_frame_size:
-            break
-        write_out(buf, out_frame_size)
-        cnt += 1
-        if cnt >= 25:
-            now = time.time()
-            with metrics_lock:
-                metrics["fps"] = round(cnt / (now - last), 1) if now > last else 0.0
-                metrics["frame_index"] = out_idx
-            last = now; cnt = 0
 
 # ─── Superviseur : (re)build sur changement, noir si pas d'entrée ──
 def main():
     global engine_gen
     cur_sig = None
-    proc = None
-    th_feed = th_read = None
+    th_work = None
+    worker_active = False
     out_frame_size = _frame_size(state["out"]["width"], state["out"]["height"],
                                  state["out"]["chroma"])
     open_out(out_frame_size)
     black_next = time.time()
 
     def teardown():
-        nonlocal proc, th_feed, th_read
+        nonlocal th_work, worker_active
         global engine_gen
-        engine_gen += 1
-        if proc is not None:
-            try: proc.kill()
-            except Exception: pass
-            proc = None
-        th_feed = th_read = None
+        engine_gen += 1          # signale au worker courant de s'arrêter
+        th_work = None
+        worker_active = False
 
     while True:
         if bus_error.is_set():
@@ -340,11 +346,9 @@ def main():
         if in_path and os.path.exists(in_path) and os.path.getsize(in_path) > V_HEADER_SIZE:
             layout = input_layout(os.path.getsize(in_path), in_fmt)
 
-        sig = (in_shm, layout, out["width"], out["height"], out["fps"],
-               out["chroma"], out["colorimetry"])
-        proc_dead = proc is not None and proc.poll() is not None
+        sig = (in_shm, layout, out["width"], out["height"], out["fps"], out["chroma"])
 
-        if sig != cur_sig or proc_dead:
+        if sig != cur_sig:
             teardown()
             try: open_out(out_frame_size)
             except Exception: pass
@@ -355,24 +359,18 @@ def main():
                       "fps": layout[3]}} if layout else None)
                 metrics["converting"] = bool(layout)
             if layout:
-                in_w, in_h, in_chroma, in_fps, in_frame_size = layout
-                try:
-                    proc = build_ffmpeg(in_w, in_h, in_chroma, in_fps, out)
-                    my_gen = engine_gen
-                    th_feed = threading.Thread(target=feeder,
-                              args=(my_gen, proc, in_path, in_frame_size), daemon=True)
-                    th_read = threading.Thread(target=reader,
-                              args=(my_gen, proc, out_frame_size), daemon=True)
-                    th_feed.start(); th_read.start()
-                    print(f"UDC: {{in_w}}x{{in_h}} {{in_chroma}}@{{in_fps}} → "
-                          f"{{out['width']}}x{{out['height']}} {{out['chroma']}}@{{out['fps']}}")
-                except Exception as e:
-                    print(f"UDC: échec ffmpeg : {{e}}")
-                    proc = None
+                my_gen = engine_gen
+                th_work = threading.Thread(target=worker,
+                          args=(my_gen, in_path, layout, out, out_frame_size), daemon=True)
+                th_work.start()
+                worker_active = True
+                in_w, in_h, in_chroma, in_fps, _ifs = layout
+                print(f"UDC: {{in_w}}x{{in_h}} {{in_chroma}}@{{in_fps}} → "
+                      f"{{out['width']}}x{{out['height']}} {{out['chroma']}}@{{out['fps']}}")
             black_next = time.time()
 
         # Pas de conversion active → émet du noir au format de sortie à OUT_FPS.
-        if proc is None or proc.poll() is not None:
+        if not worker_active:
             interval = 1.0 / max(1, out["fps"])
             now = time.time()
             if now >= black_next:
@@ -383,6 +381,6 @@ def main():
                 black_next = now + interval
             time.sleep(0.005)
         else:
-            time.sleep(0.2)   # le thread reader écrit les frames converties
+            time.sleep(0.2)   # le worker écrit les frames converties
 
 main()
