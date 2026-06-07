@@ -25,6 +25,17 @@ import numpy as np
 CONFIG         = {config}
 HOSTNAME       = "{hostname}"
 PLUGIN_VERSION = "{plugin_version}"
+# Genlock broadcast : la sortie du convertisseur est calée en PHASE sur la grille PTP (CLOCK_REALTIME,
+# disciplinée phc2sys) à out_fps → write_ts = instant de grille, alignement epoch (pas de phase libre).
+# udc reste un convertisseur de cadence (sample-and-hold de l'entrée lue par index) ; seule la PHASE de
+# sortie est genlockée. off → cadence libre horloge mur héritée.
+_gl = CONFIG.get("genlock", True)
+GENLOCK = _gl if isinstance(_gl, bool) else str(_gl).strip().lower() in ("1", "true", "yes", "on")
+
+def _grid_next(now_s, interval_s):
+    """Prochain point de grille epoch ≥ now_s (alignement PTP). interval_s = 1/fps."""
+    import math as _m
+    return (_m.floor(now_s / interval_s) + 1) * interval_s
 
 SHM_OUT = CONFIG.get("shm_out") or (HOSTNAME + "_udc")
 
@@ -175,14 +186,14 @@ def open_out(frame_size):
 
 out_idx = 1   # compteur de frames de sortie (1 = première valide)
 
-def write_out(frame_bytes, frame_size):
+def write_out(frame_bytes, frame_size, ts=None):
     global out_idx
     if out_mmap is None: return
     slot = out_idx % V_RING_SIZE
     off = V_HEADER_SIZE + slot * frame_size
     try:
         out_mmap[off:off + frame_size] = frame_bytes
-        out_mmap[0:16] = struct.pack("QQ", out_idx, time.time_ns())
+        out_mmap[0:16] = struct.pack("QQ", out_idx, ts if ts is not None else time.time_ns())
         out_idx += 1
     except Exception:
         pass
@@ -270,7 +281,7 @@ def worker(my_gen, in_path, layout, out, out_frame_size):
     last_index = 0
     cached = None
     interval = 1.0 / max(1, int(out["fps"]))
-    next_t = time.time()
+    next_t = _grid_next(time.time(), interval) if GENLOCK else time.time()
     last = time.time(); cnt = 0
     try:
         while engine_gen == my_gen:
@@ -291,10 +302,10 @@ def worker(my_gen, in_path, layout, out, out_frame_size):
                     pass
             now = time.time()
             if cached is not None and now >= next_t:
-                write_out(cached, out_frame_size)
+                write_out(cached, out_frame_size, ts=int(next_t * 1e9) if GENLOCK else None)
                 next_t += interval
-                if next_t < now:           # on a pris du retard → recale sans rafale
-                    next_t = now + interval
+                if next_t < now:           # on a pris du retard → recale (sur grille en genlock)
+                    next_t = _grid_next(now, interval) if GENLOCK else now + interval
                 cnt += 1
                 if cnt >= 25:
                     with metrics_lock:
@@ -369,16 +380,18 @@ def main():
                       f"{{out['width']}}x{{out['height']}} {{out['chroma']}}@{{out['fps']}}")
             black_next = time.time()
 
-        # Pas de conversion active → émet du noir au format de sortie à OUT_FPS.
+        # Pas de conversion active → émet du noir au format de sortie à OUT_FPS (genlock : sur grille).
         if not worker_active:
             interval = 1.0 / max(1, out["fps"])
             now = time.time()
+            if GENLOCK and black_next <= now - interval:
+                black_next = _grid_next(now, interval)
             if now >= black_next:
                 ow, oh, oc = out["width"], out["height"], out["chroma"]
                 cw, ch = _CHROMA_DIV[oc]
                 black = _BLACK_B * (ow * oh) + _NEUT_B * (2 * (ow // cw) * (oh // ch))
-                write_out(black, out_frame_size)
-                black_next = now + interval
+                write_out(black, out_frame_size, ts=int(black_next * 1e9) if GENLOCK else None)
+                black_next = (black_next + interval) if GENLOCK else (now + interval)
             time.sleep(0.005)
         else:
             time.sleep(0.2)   # le worker écrit les frames converties

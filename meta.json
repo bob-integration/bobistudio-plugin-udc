@@ -1,8 +1,9 @@
 {
-  "version": "0.2.0",
-  "date": "2026-06-05",
+  "version": "0.3.0",
+  "date": "2026-06-07",
   "changes": {
     "Nouveautés": [
+      "Genlock broadcast : la sortie du convertisseur est calée en PHASE sur la grille PTP (CLOCK_REALTIME, disciplinée phc2sys) à out_fps → write_ts = instant de grille, alignement epoch (plus de phase libre arbitraire). udc reste un convertisseur de cadence (sample-and-hold de l'entrée lue par index) ; seule la phase de sortie est genlockée. Activé par défaut (deploy_defaults.genlock=true), repli horloge mur si off.",
       "Exécution sous Docker (runtime compute : image bobi-compute, agent-in-container + réseau macvlan, /dev/shm bind-monté). Le type devient docker-only — créé via Réglages → Déploiement → Nœuds sur un nœud compute (plus de vaisseau LXC).",
       "Moteur de conversion réécrit en numpy pur (plus de ffmpeg) : rééchantillonnage bilinéaire des plans Y/U/V (résolution + chroma) et conversion de cadence sample-and-hold (fps). Aucune dépendance ffmpeg → tourne sur l'image bobi-compute telle quelle.",
       "Recentrage sur la conversion GÉOMÉTRIQUE (résolution / frame rate / chroma 4:2:0-4:2:2-4:4:4). La conversion d'espace colorimétrique est RETIRÉE de l'UDC (elle n'était que de la signalisation, perdue en rawvideo→shm) : elle fera l'objet d'un plugin dédié."
