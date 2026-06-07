@@ -1,8 +1,9 @@
 {
-  "version": "0.3.0",
+  "version": "0.4.0",
   "date": "2026-06-07",
   "changes": {
     "Nouveautés": [
+      "Cadences FRACTIONNAIRES natives (29.97/59.94/23.976) : la période de sortie est désormais EXACTE (num/den : 29.97→30000/1001, 59.94→60000/1001) au lieu de 1/round(fps) qui dérivait de 0,1 %. _rate_nd() mappe la cadence et accepte la forme 30000/1001 (chaîne). Entier (25/50) inchangé.",
       "Genlock broadcast : la sortie du convertisseur est calée en PHASE sur la grille PTP (CLOCK_REALTIME, disciplinée phc2sys) à out_fps → write_ts = instant de grille, alignement epoch (plus de phase libre arbitraire). udc reste un convertisseur de cadence (sample-and-hold de l'entrée lue par index) ; seule la phase de sortie est genlockée. Activé par défaut (deploy_defaults.genlock=true), repli horloge mur si off.",
       "Exécution sous Docker (runtime compute : image bobi-compute, agent-in-container + réseau macvlan, /dev/shm bind-monté). Le type devient docker-only — créé via Réglages → Déploiement → Nœuds sur un nœud compute (plus de vaisseau LXC).",
       "Moteur de conversion réécrit en numpy pur (plus de ffmpeg) : rééchantillonnage bilinéaire des plans Y/U/V (résolution + chroma) et conversion de cadence sample-and-hold (fps). Aucune dépendance ffmpeg → tourne sur l'image bobi-compute telle quelle.",

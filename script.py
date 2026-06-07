@@ -33,9 +33,25 @@ _gl = CONFIG.get("genlock", True)
 GENLOCK = _gl if isinstance(_gl, bool) else str(_gl).strip().lower() in ("1", "true", "yes", "on")
 
 def _grid_next(now_s, interval_s):
-    """Prochain point de grille epoch ≥ now_s (alignement PTP). interval_s = 1/fps."""
+    """Prochain point de grille epoch ≥ now_s (alignement PTP). interval_s = période exacte."""
     import math as _m
     return (_m.floor(now_s / interval_s) + 1) * interval_s
+
+def _rate_nd(v):
+    """Cadence → (num, den) EXACT (fractionnaire NTSC = N*1000/1001 ; accepte \"30000/1001\")."""
+    try:
+        if isinstance(v, str) and "/" in v:
+            a, b = v.split("/"); return int(a), int(b)
+        f = float(v or 25)
+    except Exception:
+        return 25, 1
+    n = round(f)
+    if abs(f - n) < 0.01: return (n or 25), 1
+    nominal = round(f * 1001.0 / 1000.0); return nominal * 1000, 1001
+
+def _period_s(fps_v):
+    """Période exacte (s) pour une cadence (gère le fractionnaire)."""
+    _n, _d = _rate_nd(fps_v); return _d / _n
 
 SHM_OUT = CONFIG.get("shm_out") or (HOSTNAME + "_udc")
 
@@ -280,7 +296,7 @@ def worker(my_gen, in_path, layout, out, out_frame_size):
         return
     last_index = 0
     cached = None
-    interval = 1.0 / max(1, int(out["fps"]))
+    interval = _period_s(out["fps"])          # période exacte (cadence rationnelle)
     next_t = _grid_next(time.time(), interval) if GENLOCK else time.time()
     last = time.time(); cnt = 0
     try:
@@ -382,7 +398,7 @@ def main():
 
         # Pas de conversion active → émet du noir au format de sortie à OUT_FPS (genlock : sur grille).
         if not worker_active:
-            interval = 1.0 / max(1, out["fps"])
+            interval = _period_s(out["fps"])      # période exacte (cadence rationnelle)
             now = time.time()
             if GENLOCK and black_next <= now - interval:
                 black_next = _grid_next(now, interval)
