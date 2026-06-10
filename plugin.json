@@ -5,9 +5,10 @@
   "runtime": "docker",
   "badge": {
     "label": "UDC",
-    "class": "mode-corrector"
+    "class": "mode-corrector",
+    "oklch": "0.80 0.05 110"
   },
-  "version": "0.4.0",
+  "version": "0.4.3",
   "adapts_input": true,
   "description": "Convertisseur géométrique (up/down/cross) : adapte n'importe quelle entrée vidéo vers un format de sortie cible — résolution, frame rate et chroma (4:2:0/4:2:2/4:4:4). Moteur numpy pur. Format de sortie réglable à chaud. La conversion d'espace colorimétrique est hors périmètre (plugin séparé à venir).",
   "nav": {
