@@ -2,6 +2,7 @@
   <div class="sect">
     <div class="sect-title">Entrée</div>
     <div class="udc-in meta">—</div>
+    <div class="udc-latency meta" style="margin-top:4px"></div>
   </div>
   <div class="sect">
     <div class="sect-title">Format de sortie</div>
@@ -13,5 +14,13 @@
       <button type="button" class="btn btn-green udc-apply">Appliquer</button>
       <span class="udc-msg meta"></span>
     </div>
+  </div>
+  <div class="sect">
+    <div class="sect-title">Synchronisation</div>
+    <label style="display:flex; align-items:center; gap:8px; margin-top:6px; cursor:pointer">
+      <input type="checkbox" class="udc-genlock-chk">
+      <span>Genlock broadcast — sortie calée sur la grille PTP (CLOCK_REALTIME)</span>
+    </label>
+    <div class="meta udc-genlock-msg" style="margin-top:4px"></div>
   </div>
 </div>

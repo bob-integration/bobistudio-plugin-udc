@@ -18,8 +18,21 @@
 # placeholders. TOUTE autre accolade littérale doit être doublée {{ }}.
 # ─────────────────────────────────────────────────────────────────────────────
 import mmap, struct, time, threading, json, os, signal, math
+from collections import deque
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import numpy as np
+
+class RollingMs:
+    def __init__(self, n=30):
+        self.d = deque(maxlen=n); self.last_ns = 0
+    def push(self, ms_value):
+        self.d.append(ms_value); self.last_ns = time.time_ns()
+    def avg(self):
+        if not self.d: return None
+        if time.time_ns() - self.last_ns > 2_000_000_000: return None
+        return round(sum(self.d) / len(self.d), 1)
+
+lat_in = RollingMs()
 
 # ─── Config injectée (contrat plugin) ───────────────────────
 CONFIG         = {config}
@@ -97,11 +110,12 @@ state = {{
     "input_shm":    CONFIG.get("input_shm") or None,
     "input_format": CONFIG.get("input_format") or None,   # {{w,h,fps,chroma}} ou None
     "out":          _norm_out(CONFIG),
+    "genlock":      GENLOCK,
 }}
 
 metrics_lock = threading.Lock()
 metrics = {{"fps": 0.0, "frame_index": 0, "input_detected": None,
-           "converting": False, "plugin_version": PLUGIN_VERSION}}
+           "converting": False, "inputs_latency_ms": {{}}, "plugin_version": PLUGIN_VERSION}}
 
 bus_error = threading.Event()
 def _handle_sigbus(signum, frame):
@@ -136,14 +150,16 @@ class ControlHandler(BaseHTTPRequestHandler):
         if self.path == "/state":
             with state_lock, metrics_lock:
                 self._reply(200, {{
-                    "input_shm":      state["input_shm"],
-                    "input_format":   state["input_format"],
-                    "input_detected": metrics.get("input_detected"),
-                    "out":            dict(state["out"]),
-                    "shm_out":        SHM_OUT,
-                    "converting":     metrics.get("converting"),
-                    "fps":            metrics.get("fps"),
-                    "plugin_version": PLUGIN_VERSION,
+                    "input_shm":        state["input_shm"],
+                    "input_format":     state["input_format"],
+                    "input_detected":   metrics.get("input_detected"),
+                    "out":              dict(state["out"]),
+                    "shm_out":          SHM_OUT,
+                    "converting":       metrics.get("converting"),
+                    "fps":              metrics.get("fps"),
+                    "genlock":          state["genlock"],
+                    "inputs_latency_ms": dict(metrics.get("inputs_latency_ms") or {{}}),
+                    "plugin_version":   PLUGIN_VERSION,
                 }})
         else:
             self._reply(404, {{"error": "not found"}})
@@ -160,13 +176,15 @@ class ControlHandler(BaseHTTPRequestHandler):
                 state["input_format"] = fmt
             self._reply(200, {{"ok": True}})
         elif self.path == "/params":
-            # Réglage du format de SORTIE à chaud → rebuild du pipeline interne.
+            # Réglage du format de SORTIE + genlock à chaud → rebuild du pipeline interne.
             with state_lock:
                 merged = dict(state["out"])
                 for k in ("width", "height", "fps", "chroma"):
                     if k in (body or {{}}):
                         merged[k] = body[k]
                 state["out"] = _norm_out(merged)
+                if "genlock" in (body or {{}}):
+                    state["genlock"] = bool(body["genlock"])
             self._reply(200, {{"ok": True}})
         else:
             self._reply(404, {{"error": "not found"}})
@@ -288,6 +306,9 @@ def worker(my_gen, in_path, layout, out, out_frame_size):
     à la cadence de SORTIE (sample-and-hold) → up/down (résolution), cross (fps) et chroma.
     La conversion ne tourne qu'à l'arrivée d'une nouvelle frame ; l'émission est cadencée."""
     in_w, in_h, in_chroma, in_fps, in_frame_size = layout
+    in_shm_name = os.path.basename(in_path)
+    with state_lock:
+        genlock = state["genlock"]
     f = m = None
     try:
         f = open(in_path, "r+b")
@@ -297,7 +318,12 @@ def worker(my_gen, in_path, layout, out, out_frame_size):
     last_index = 0
     cached = None
     interval = _period_s(out["fps"])          # période exacte (cadence rationnelle)
-    next_t = _grid_next(time.time(), interval) if GENLOCK else time.time()
+    next_t = _grid_next(time.time(), interval) if genlock else time.time()
+    # Timestamp de sortie exact (arithmétique entière, pas de conversion float → ns)
+    fps_num, fps_den = _rate_nd(out["fps"])
+    def _grid_ns_out(k):
+        return round(k * 1_000_000_000 * fps_den // fps_num)
+    frame_k = 0
     last = time.time(); cnt = 0
     try:
         while engine_gen == my_gen:
@@ -318,15 +344,19 @@ def worker(my_gen, in_path, layout, out, out_frame_size):
                     pass
             now = time.time()
             if cached is not None and now >= next_t:
-                write_out(cached, out_frame_size, ts=int(next_t * 1e9) if GENLOCK else None)
+                write_out(cached, out_frame_size, ts=_grid_ns_out(frame_k) if genlock else None)
+                frame_k += 1
+                lat_in.push((time.time_ns() - ts) / 1e6)
                 next_t += interval
                 if next_t < now:           # on a pris du retard → recale (sur grille en genlock)
-                    next_t = _grid_next(now, interval) if GENLOCK else now + interval
+                    next_t = _grid_next(now, interval) if genlock else now + interval
                 cnt += 1
                 if cnt >= 25:
                     with metrics_lock:
                         metrics["fps"] = round(cnt / (now - last), 1) if now > last else 0.0
                         metrics["frame_index"] = out_idx
+                        v = lat_in.avg()
+                        metrics["inputs_latency_ms"] = {{in_shm_name: v}} if v is not None else {{}}
                     last = now; cnt = 0
             time.sleep(0.002)
     finally:
@@ -350,6 +380,8 @@ def main():
         engine_gen += 1          # signale au worker courant de s'arrêter
         th_work = None
         worker_active = False
+        with metrics_lock:
+            metrics["inputs_latency_ms"] = {{}}
 
     while True:
         if bus_error.is_set():
@@ -364,6 +396,7 @@ def main():
             in_shm = state["input_shm"]
             in_fmt = dict(state["input_format"]) if state["input_format"] else None
             out = dict(state["out"])
+            genlock = state["genlock"]
 
         out_frame_size = _frame_size(out["width"], out["height"], out["chroma"])
 
@@ -373,7 +406,7 @@ def main():
         if in_path and os.path.exists(in_path) and os.path.getsize(in_path) > V_HEADER_SIZE:
             layout = input_layout(os.path.getsize(in_path), in_fmt)
 
-        sig = (in_shm, layout, out["width"], out["height"], out["fps"], out["chroma"])
+        sig = (in_shm, layout, out["width"], out["height"], out["fps"], out["chroma"], genlock)
 
         if sig != cur_sig:
             teardown()
@@ -400,14 +433,14 @@ def main():
         if not worker_active:
             interval = _period_s(out["fps"])      # période exacte (cadence rationnelle)
             now = time.time()
-            if GENLOCK and black_next <= now - interval:
+            if genlock and black_next <= now - interval:
                 black_next = _grid_next(now, interval)
             if now >= black_next:
                 ow, oh, oc = out["width"], out["height"], out["chroma"]
                 cw, ch = _CHROMA_DIV[oc]
                 black = _BLACK_B * (ow * oh) + _NEUT_B * (2 * (ow // cw) * (oh // ch))
-                write_out(black, out_frame_size, ts=int(black_next * 1e9) if GENLOCK else None)
-                black_next = (black_next + interval) if GENLOCK else (now + interval)
+                write_out(black, out_frame_size, ts=int(black_next * 1e9) if genlock else None)
+                black_next = (black_next + interval) if genlock else (now + interval)
             time.sleep(0.005)
         else:
             time.sleep(0.2)   # le worker écrit les frames converties

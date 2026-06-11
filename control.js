@@ -9,6 +9,7 @@
 window.MXLPlugins = window.MXLPlugins || {};
 window.MXLPlugins.udc = (function () {
     let EL = null, VMID = null, TOAST = () => {}, poll = null, formats = [];
+    let _genlockPending = false;
 
     const api = (path, body) => fetch(`/api/containers/${VMID}/plugin${path}`, {
         method: body === undefined ? 'GET' : 'POST',
@@ -62,9 +63,24 @@ window.MXLPlugins.udc = (function () {
             (st.converting ? ` · conversion active (${st.fps || 0} fps)` : '');
     }
 
+    function renderLatency(st) {
+        const el = q('.udc-latency');
+        if (!el) return;
+        const lat = st.inputs_latency_ms || {};
+        const entries = Object.entries(lat);
+        if (!entries.length || !st.converting) { el.textContent = ''; return; }
+        const parts = entries.map(([shm, ms]) => `${shm} : ${ms} ms`);
+        el.textContent = `Latence entrée : ${parts.join(' · ')}`;
+    }
+
     function renderOutCur(out) {
         const el = q('.udc-outcur');
         if (el) el.textContent = `Sortie courante : ${out.width}×${out.height}@${out.fps} · ${chromaTxt(out.chroma)}`;
+    }
+
+    function renderGenlock(st) {
+        const chk = q('.udc-genlock-chk');
+        if (chk && !_genlockPending) chk.checked = !!st.genlock;
     }
 
     async function refresh({ rebuild = false } = {}) {
@@ -73,7 +89,9 @@ window.MXLPlugins.udc = (function () {
         if (!st || !EL) return;
         if (rebuild) buildSelects(st.out || {});
         renderInput(st);
+        renderLatency(st);
         renderOutCur(st.out || {});
+        renderGenlock(st);
     }
 
     async function apply() {
@@ -93,11 +111,34 @@ window.MXLPlugins.udc = (function () {
         refresh();
     }
 
+    async function toggleGenlock(enabled) {
+        const gMsg = q('.udc-genlock-msg');
+        _genlockPending = true;
+        try {
+            const r = await api('/params', { genlock: enabled });
+            if (r.ok) {
+                if (gMsg) gMsg.textContent = enabled ? '✓ genlock activé' : '✓ genlock désactivé';
+                TOAST(enabled ? 'Genlock activé' : 'Genlock désactivé', 'info');
+            } else {
+                if (gMsg) gMsg.textContent = '✕ erreur';
+                const chk = q('.udc-genlock-chk'); if (chk) chk.checked = !enabled;
+            }
+        } catch (e) {
+            if (gMsg) gMsg.textContent = '✕ ' + e.message;
+            const chk = q('.udc-genlock-chk'); if (chk) chk.checked = !enabled;
+        }
+        _genlockPending = false;
+        setTimeout(() => { if (gMsg) gMsg.textContent = ''; }, 3000);
+        refresh();
+    }
+
     return {
         async mount(el, vmid, ctx) {
             EL = el; VMID = vmid; TOAST = (ctx && ctx.toast) || (() => {});
             await loadFormats();
             const btn = q('.udc-apply'); if (btn) btn.onclick = apply;
+            const chk = q('.udc-genlock-chk');
+            if (chk) chk.onchange = (e) => toggleGenlock(e.target.checked);
             await refresh({ rebuild: true });
             poll = setInterval(() => refresh(), 3000);
         },

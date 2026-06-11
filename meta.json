@@ -1,8 +1,17 @@
 {
-  "version": "0.4.0",
-  "date": "2026-06-07",
+  "version": "0.4.3",
+  "date": "2026-06-08",
   "changes": {
     "Nouveautés": [
+      "Panneau de contrôle : affichage de la latence d'entrée (inputs_latency_ms) en temps réel (rafraîchi toutes les 3 s).",
+      "Panneau de contrôle : toggle Genlock — bascule à chaud entre sortie calée sur la grille PTP et cadence libre (horloge mur). Le worker redémarre automatiquement à chaque changement via le mécanisme engine_gen existant.",
+      "Exposition de genlock et inputs_latency_ms dans la réponse GET /state (déjà dans les métriques :8080, désormais accessible à l'UI de contrôle)."
+    ],
+    "Nouveautés (0.4.2)": [
+      "Timestamp de sortie exact : remplacement de int(next_t * 1e9) (float, ~200 ns d'erreur) par _grid_ns_out(frame_k) = round(k × 1e9 × fps_den / fps_num) en arithmétique entière pure. Pattern identique au player/stills/avsync. Le compteur frame_k repart à 0 à chaque rebuild du worker (changement de cadence/entrée)."
+    ],
+    "Nouveautés (0.4.1)": [
+      "Exposition de inputs_latency_ms dans les métriques :8080 → le délai de traitement remonte dans la topologie (page Câbles : delay_in_ms sur les nœuds en aval d'un UDC).",
       "Cadences FRACTIONNAIRES natives (29.97/59.94/23.976) : la période de sortie est désormais EXACTE (num/den : 29.97→30000/1001, 59.94→60000/1001) au lieu de 1/round(fps) qui dérivait de 0,1 %. _rate_nd() mappe la cadence et accepte la forme 30000/1001 (chaîne). Entier (25/50) inchangé.",
       "Genlock broadcast : la sortie du convertisseur est calée en PHASE sur la grille PTP (CLOCK_REALTIME, disciplinée phc2sys) à out_fps → write_ts = instant de grille, alignement epoch (plus de phase libre arbitraire). udc reste un convertisseur de cadence (sample-and-hold de l'entrée lue par index) ; seule la phase de sortie est genlockée. Activé par défaut (deploy_defaults.genlock=true), repli horloge mur si off.",
       "Exécution sous Docker (runtime compute : image bobi-compute, agent-in-container + réseau macvlan, /dev/shm bind-monté). Le type devient docker-only — créé via Réglages → Déploiement → Nœuds sur un nœud compute (plus de vaisseau LXC).",
