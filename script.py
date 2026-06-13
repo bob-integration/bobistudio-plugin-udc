@@ -32,7 +32,8 @@ class RollingMs:
         if time.time_ns() - self.last_ns > 2_000_000_000: return None
         return round(sum(self.d) / len(self.d), 1)
 
-lat_in = RollingMs()
+lat_in  = RollingMs()   # TRANSIT (ts_read − ts_in producteur) = arrivée
+own_lat = RollingMs()   # traitement PROPRE (conversion + maintien grille) → own_latency_ms
 
 # ─── Config injectée (contrat plugin) ───────────────────────
 CONFIG         = {config}
@@ -115,7 +116,7 @@ state = {{
 
 metrics_lock = threading.Lock()
 metrics = {{"fps": 0.0, "frame_index": 0, "input_detected": None,
-           "converting": False, "inputs_latency_ms": {{}}, "plugin_version": PLUGIN_VERSION}}
+           "converting": False, "inputs_latency_ms": {{}}, "own_latency_ms": None, "plugin_version": PLUGIN_VERSION}}
 
 bus_error = threading.Event()
 def _handle_sigbus(signum, frame):
@@ -325,6 +326,7 @@ def worker(my_gen, in_path, layout, out, out_frame_size):
         return round(k * 1_000_000_000 * fps_den // fps_num)
     frame_k = 0
     last = time.time(); cnt = 0
+    ts_read = None; cur_transit_ms = None   # latence : âge à la lecture + base du traitement propre
     try:
         while engine_gen == my_gen:
             try:
@@ -335,6 +337,8 @@ def worker(my_gen, in_path, layout, out, out_frame_size):
                 last_index = fi
                 slot = fi % V_RING_SIZE
                 off = V_HEADER_SIZE + slot * in_frame_size
+                ts_read = time.time_ns()                       # instant de lecture de cette trame
+                if ts: cur_transit_ms = (ts_read - ts) / 1e6   # TRANSIT (arrivée)
                 try:
                     raw = bytes(m[off:off + in_frame_size])
                     conv = convert_frame(raw, in_w, in_h, in_chroma, out)
@@ -346,7 +350,9 @@ def worker(my_gen, in_path, layout, out, out_frame_size):
             if cached is not None and now >= next_t:
                 write_out(cached, out_frame_size, ts=_grid_ns_out(frame_k) if genlock else None)
                 frame_k += 1
-                lat_in.push((time.time_ns() - ts) / 1e6)
+                if cur_transit_ms is not None:
+                    lat_in.push(cur_transit_ms)                       # arrivée
+                    own_lat.push((time.time_ns() - ts_read) / 1e6)   # conversion + maintien grille
                 next_t += interval
                 if next_t < now:           # on a pris du retard → recale (sur grille en genlock)
                     next_t = _grid_next(now, interval) if genlock else now + interval
@@ -357,6 +363,7 @@ def worker(my_gen, in_path, layout, out, out_frame_size):
                         metrics["frame_index"] = out_idx
                         v = lat_in.avg()
                         metrics["inputs_latency_ms"] = {{in_shm_name: v}} if v is not None else {{}}
+                        metrics["own_latency_ms"] = own_lat.avg()
                     last = now; cnt = 0
             time.sleep(0.002)
     finally:
@@ -382,6 +389,7 @@ def main():
         worker_active = False
         with metrics_lock:
             metrics["inputs_latency_ms"] = {{}}
+            metrics["own_latency_ms"] = None
 
     while True:
         if bus_error.is_set():

@@ -1,7 +1,10 @@
 {
-  "version": "0.4.3",
-  "date": "2026-06-08",
+  "version": "0.4.4",
+  "date": "2026-06-13",
   "changes": {
+    "Nouveautés (0.4.4)": [
+      "Latence page Câbles : inputs_latency_ms = TRANSIT mesuré à la lecture (ts_read − ts_in producteur) au lieu de ts_out − ts_in. Nouveau own_latency_ms (:8080) = ts_out − ts_read = conversion + maintien grille genlock. Suivi de la latence étape par étape le long de la chaîne (arête = arrivée, nœud = traitement)."
+    ],
     "Nouveautés": [
       "Panneau de contrôle : affichage de la latence d'entrée (inputs_latency_ms) en temps réel (rafraîchi toutes les 3 s).",
       "Panneau de contrôle : toggle Genlock — bascule à chaud entre sortie calée sur la grille PTP et cadence libre (horloge mur). Le worker redémarre automatiquement à chaque changement via le mécanisme engine_gen existant.",
