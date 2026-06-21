@@ -21,6 +21,7 @@ import mmap, struct, time, threading, json, os, signal, math
 from collections import deque
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import numpy as np
+import bobimxl   # migration MXL Phase 1 : entrée via Reader, sortie via Writer
 
 class RollingMs:
     def __init__(self, n=30):
@@ -68,6 +69,7 @@ def _period_s(fps_v):
     _n, _d = _rate_nd(fps_v); return _d / _n
 
 SHM_OUT = CONFIG.get("shm_out") or (HOSTNAME + "_udc")
+inst = bobimxl.Instance()   # domaine MXL ($MXL_DOMAIN ou /dev/shm/mxl)
 
 # ─── Tables format partagées (miroir de app/scripts.py) ─────
 _CHROMA_DIV = {{"420": (2, 2), "422": (2, 1), "444": (1, 1)}}
@@ -198,37 +200,34 @@ threading.Thread(target=lambda: HTTPServer(("0.0.0.0", 8082), ControlHandler).se
                  daemon=True).start()
 
 # ─── Sortie shm (recréée si la taille de frame change) ──────
-out_f = None
-out_mmap = None
-out_total = 0
+out_writer = None
+out_sig = None
 
-def open_out(frame_size):
-    """(Ré)ouvre /dev/shm/SHM_OUT dimensionné pour `frame_size`."""
-    global out_f, out_mmap, out_total
-    total = V_HEADER_SIZE + V_RING_SIZE * frame_size
-    if out_mmap is not None and out_total == total:
+def open_out(out):
+    """(Ré)crée le Writer de sortie MXL si le format de sortie change."""
+    global out_writer, out_sig
+    sig = (int(out["width"]), int(out["height"]), str(out["chroma"]), BIT_DEPTH, str(out["fps"]))
+    if out_writer is not None and out_sig == sig:
         return
-    if out_mmap is not None:
-        try: out_mmap.close(); out_f.close()
+    if out_writer is not None:
+        try: out_writer.close()
         except Exception: pass
-    path = f"/dev/shm/{{SHM_OUT}}"
-    with open(path, "wb") as f:
-        f.write(b"\x00" * total)
-    out_f = open(path, "r+b")
-    out_mmap = mmap.mmap(out_f.fileno(), total)
-    out_total = total
-    print(f"sortie (re)créée {{path}} frame={{frame_size}}")
+    fn, fd = _rate_nd(out["fps"])
+    out_writer = bobimxl.Writer(inst, SHM_OUT, int(out["width"]), int(out["height"]),
+                                str(out["chroma"]), BIT_DEPTH, fn, fd,
+                                index_mode=("tai" if GENLOCK else "free"))
+    out_sig = sig
+    print(f"sortie MXL (re)créée {{SHM_OUT}} {{out['width']}}x{{out['height']}} {{out['chroma']}}")
 
 out_idx = 1   # compteur de frames de sortie (1 = première valide)
 
 def write_out(frame_bytes, frame_size, ts=None):
     global out_idx
-    if out_mmap is None: return
-    slot = out_idx % V_RING_SIZE
-    off = V_HEADER_SIZE + slot * frame_size
+    if out_writer is None: return
     try:
-        out_mmap[off:off + frame_size] = frame_bytes
-        out_mmap[0:16] = struct.pack("QQ", out_idx, ts if ts is not None else time.time_ns())
+        _i, gi, vw = out_writer.open_grain()       # index tai (genlock) ou compteur libre
+        vw[:len(frame_bytes)] = np.frombuffer(frame_bytes, dtype=np.uint8)
+        out_writer.commit(gi)
         out_idx += 1
     except Exception:
         pass
@@ -310,13 +309,11 @@ def worker(my_gen, in_path, layout, out, out_frame_size):
     in_shm_name = os.path.basename(in_path)
     with state_lock:
         genlock = state["genlock"]
-    f = m = None
     try:
-        f = open(in_path, "r+b")
-        m = mmap.mmap(f.fileno(), os.path.getsize(in_path), prot=mmap.PROT_READ)
+        r = bobimxl.Reader(inst, in_shm_name)
     except Exception:
         return
-    last_index = 0
+    last_index = -1
     cached = None
     interval = _period_s(out["fps"])          # période exacte (cadence rationnelle)
     next_t = _grid_next(time.time(), interval) if genlock else time.time()
@@ -329,18 +326,16 @@ def worker(my_gen, in_path, layout, out, out_frame_size):
     ts_read = None; cur_transit_ms = None   # latence : âge à la lecture + base du traitement propre
     try:
         while engine_gen == my_gen:
-            try:
-                fi, ts = struct.unpack("QQ", m[0:16])
-            except Exception:
-                break
-            if fi != 0 and fi != last_index:
+            got = r.get_latest()
+            if got is None:
+                time.sleep(0.002); continue
+            fi = got[0]
+            if fi != last_index:
                 last_index = fi
-                slot = fi % V_RING_SIZE
-                off = V_HEADER_SIZE + slot * in_frame_size
-                ts_read = time.time_ns()                       # instant de lecture de cette trame
-                if ts: cur_transit_ms = (ts_read - ts) / 1e6   # TRANSIT (arrivée)
+                ts_read = time.time_ns()                                   # instant de lecture
+                cur_transit_ms = (bobimxl.now_tai() - r.last_write_time()) / 1e6   # TRANSIT
                 try:
-                    raw = bytes(m[off:off + in_frame_size])
+                    raw = bytes(got[2])
                     conv = convert_frame(raw, in_w, in_h, in_chroma, out)
                     if conv is not None and len(conv) == out_frame_size:
                         cached = conv
@@ -367,7 +362,7 @@ def worker(my_gen, in_path, layout, out, out_frame_size):
                     last = now; cnt = 0
             time.sleep(0.002)
     finally:
-        try: m.close(); f.close()
+        try: r.close()
         except Exception: pass
 
 # ─── Superviseur : (re)build sur changement, noir si pas d'entrée ──
@@ -378,7 +373,7 @@ def main():
     worker_active = False
     out_frame_size = _frame_size(state["out"]["width"], state["out"]["height"],
                                  state["out"]["chroma"])
-    open_out(out_frame_size)
+    open_out(dict(state["out"]))
     black_next = time.time()
 
     def teardown():
@@ -396,29 +391,35 @@ def main():
             bus_error.clear()
             teardown(); cur_sig = None
             time.sleep(1)
-            try: open_out(out_frame_size)
+            try: open_out(dict(state["out"]))
             except Exception: pass
             continue
 
         with state_lock:
             in_shm = state["input_shm"]
-            in_fmt = dict(state["input_format"]) if state["input_format"] else None
             out = dict(state["out"])
             genlock = state["genlock"]
 
         out_frame_size = _frame_size(out["width"], out["height"], out["chroma"])
 
-        # Layout d'entrée (None si non câblé / shm absent)
+        # Layout d'entrée LU DU flow_def du flux MXL (source de vérité). None si non câblé / absent.
         layout = None
         in_path = f"/dev/shm/{{in_shm}}" if in_shm else None
-        if in_path and os.path.exists(in_path) and os.path.getsize(in_path) > V_HEADER_SIZE:
-            layout = input_layout(os.path.getsize(in_path), in_fmt)
+        if in_shm:
+            try:
+                _r = bobimxl.Reader(inst, in_shm); _f = _r.format(); _r.close()
+                if _f:
+                    _fps = max(1, round(_f["fps_num"] / _f["fps_den"]))
+                    layout = (_f["width"], _f["height"], _f["chroma"], _fps,
+                              _frame_size(_f["width"], _f["height"], _f["chroma"]))
+            except Exception:
+                layout = None
 
         sig = (in_shm, layout, out["width"], out["height"], out["fps"], out["chroma"], genlock)
 
         if sig != cur_sig:
             teardown()
-            try: open_out(out_frame_size)
+            try: open_out(out)
             except Exception: pass
             cur_sig = sig
             with metrics_lock:

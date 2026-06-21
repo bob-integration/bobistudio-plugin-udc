@@ -1,7 +1,10 @@
 {
-  "version": "0.4.4",
-  "date": "2026-06-13",
+  "version": "0.5.0",
+  "date": "2026-06-21",
   "changes": {
+    "Nouveautés (0.5.0)": [
+      "Migration MXL (Phase 1) : entrée via bobimxl.Reader (format LU DU flow_def), sortie via bobimxl.Writer (planar, index tai en genlock / libre sinon), conversion numpy inchangée. Suppression mmap/struct/_detect_fmt-par-taille. Latence transit en TAI. Requiert bobi-compute >= 0.5."
+    ],
     "Nouveautés (0.4.4)": [
       "Latence page Câbles : inputs_latency_ms = TRANSIT mesuré à la lecture (ts_read − ts_in producteur) au lieu de ts_out − ts_in. Nouveau own_latency_ms (:8080) = ts_out − ts_read = conversion + maintien grille genlock. Suivi de la latence étape par étape le long de la chaîne (arête = arrivée, nœud = traitement)."
     ],
