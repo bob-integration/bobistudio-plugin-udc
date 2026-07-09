@@ -56,5 +56,72 @@
       "/params",
       "/input"
     ]
-  }
+  },
+  "actions": [
+    {
+      "id": "format",
+      "label": "Régler le format de sortie",
+      "endpoint": "/params",
+      "params": [
+        {
+          "key": "width",
+          "label": "Largeur",
+          "type": "number",
+          "default": 1280
+        },
+        {
+          "key": "height",
+          "label": "Hauteur",
+          "type": "number",
+          "default": 720
+        },
+        {
+          "key": "fps",
+          "label": "FPS",
+          "type": "number",
+          "default": 25
+        }
+      ]
+    },
+    {
+      "id": "genlock",
+      "label": "Genlock de la sortie",
+      "endpoint": "/params",
+      "params": [
+        {
+          "key": "genlock",
+          "label": "Activé",
+          "type": "bool",
+          "default": true
+        }
+      ],
+      "feedback": {
+        "state": "genlock",
+        "value_from": "genlock"
+      }
+    }
+  ],
+  "state": [
+    {
+      "id": "converting",
+      "label": "Conversion active",
+      "endpoint": "/state",
+      "path": "converting",
+      "type": "bool"
+    },
+    {
+      "id": "genlock",
+      "label": "Genlock actif",
+      "endpoint": "/state",
+      "path": "genlock",
+      "type": "bool"
+    },
+    {
+      "id": "fps",
+      "label": "FPS de sortie",
+      "endpoint": "/state",
+      "path": "fps",
+      "type": "number"
+    }
+  ]
 }
