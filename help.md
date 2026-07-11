@@ -1,14 +1,14 @@
 # UDC — Convertisseur de format
 
-Convertit un shm vidéo vers un format cible (résolution, cadence, chroma, colorimétrie). Up/down/cross converter basé sur ffmpeg.
+Convertit un flux vidéo vers un format cible : résolution, cadence, chroma. Up/down/cross converter géométrique, moteur de calcul intégré (rééchantillonnage bilinéaire).
 
 ## Déployer et régler
 
-Déployer depuis la palette **Traitements**. Le format de sortie se choisit dans le sélecteur de format (liste **Réglages → Vidéo**). Le format peut être changé **à chaud** depuis **Traitements → UDC**.
+Déployer depuis la palette **Traitements**. Le format de sortie se choisit dans le sélecteur de format (liste **Réglages → Vidéo**). Le format peut être changé **à chaud** depuis **Traitements → UDC**, qui offre aussi un interrupteur **Genlock** (sortie calée sur la grille PTP, activé par défaut ; désactivé = cadence libre).
 
 ## Format d'entrée
 
-Transmis automatiquement au câblage depuis le producteur (résolution/chroma/cadence). Si absent, auto-détecté depuis la taille du shm.
+Transmis automatiquement au câblage depuis le producteur (résolution/chroma/cadence). Si absent, auto-détecté depuis la taille du flux.
 
 ## Insertion automatique
 
@@ -22,12 +22,19 @@ Sur la page **Câbles**, si une source et une destination ont des **formats inco
 
 | Paramètre | Options |
 |-----------|---------|
-| Résolution | Toute résolution ffmpeg (scale) |
-| Cadence | 25, 29.97, 50, 59.94, etc. |
+| Résolution | Libre (rééchantillonnage bilinéaire, ou « au plus proche » via le réglage `resample`) |
+| Cadence | 25, 50, et cadences fractionnaires exactes (23.976, 29.97, 59.94) — conversion par répétition/saut d'images |
 | Chroma | 4:2:0, 4:2:2, 4:4:4 |
-| Colorimétrie | BT.709, BT.2020, PQ, HLG, BT.601 |
+
+## Mode tranche (latence réduite)
+
+En conversion **à cadence identique** (entrée et sortie au même fps) d'une source progressive, l'UDC peut convertir et publier sa sortie **bande par bande** au fil de l'arrivée de la source (mode tranche MXL) : l'étage UDC n'ajoute alors plus ~1 image de latence de traversée.
+
+- **Opt-in** : paramètre `slice_mode` au déploiement (désactivé par défaut — comportement historique strictement inchangé).
+- Conversion de cadence (fps différents) ou source entrelacée → chemin classique.
+- Le rendu bandé est identique au rendu plein.
 
 ## Notes
 
-- Le HDR/tone-mapping n'est pas géré (les flags de colorimétrie sont posés mais pas convertis)
-- Les types qui adaptent eux-mêmes leur entrée (multiview, délai, encodeur, sender) ne déclenchent pas la proposition UDC
+- La conversion d'**espace colorimétrique** (BT.709/BT.2020, HDR/tone-mapping) est hors périmètre de l'UDC — elle fera l'objet d'un plugin dédié
+- Les types qui adaptent eux-mêmes leur entrée (multiview, délai, encodeur…) ne déclenchent pas la proposition d'insertion UDC
