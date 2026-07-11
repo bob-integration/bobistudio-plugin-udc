@@ -23,6 +23,12 @@ Sur la page **Câbles**, si une source et une destination ont des **formats inco
 | Paramètre | Options |
 |-----------|---------|
 | Résolution | Libre (rééchantillonnage bilinéaire, ou « au plus proche » via le réglage `resample`) |
+
+### Réglage `resample` (qualité / budget CPU)
+
+- `bilinear` (défaut) : bilinéaire point fixe séparable, moteur numpy.
+- `bilinear_fast` : **même bilinéaire** (sortie identique à l'octet près) via un noyau C fusionné embarqué — **×3 à ×4 plus rapide** (banc : 1080p→720p 169 fps, 720p→1080p 121 fps sur 1 cœur), recommandé quand le nœud est chargé et que la cible 50p n'est pas tenue. Si le noyau ne peut pas se charger (CPU sans AVX2, etc.), repli **automatique** sur `bilinear` — jamais d'échec ; le mode effectif est visible dans `GET /state` (`resample_effective`).
+- `nearest` : « au plus proche », repli qualité minimal (~2 ms/trame).
 | Cadence | 25, 50, et cadences fractionnaires exactes (23.976, 29.97, 59.94) — conversion par répétition/saut d'images |
 | Chroma | 4:2:0, 4:2:2, 4:4:4 |
 
