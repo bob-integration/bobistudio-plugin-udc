@@ -8,7 +8,7 @@
     "class": "mode-corrector",
     "oklch": "0.80 0.05 110"
   },
-  "version": "0.7.1",
+  "version": "0.7.2",
   "adapts_input": true,
   "description": "Convertisseur géométrique (up/down/cross) : adapte n'importe quelle entrée vidéo vers un format de sortie cible — résolution, frame rate et chroma (4:2:0/4:2:2/4:4:4). Moteur numpy pur. Format de sortie réglable à chaud. La conversion d'espace colorimétrique est hors périmètre (plugin séparé à venir).",
   "nav": {
@@ -127,6 +127,7 @@
   "config_schema": [
     {
       "key": "slice_mode",
+      "hidden": true,
       "type": "checkbox",
       "label": "Mode tranche (latence sous-image)",
       "help": "Suit une source tranchée au grain de tête (bande par bande) pour traiter l'image plus tôt (latence sous-image). Source non tranchée ou mode désactivé (défaut) = comportement historique. Conversion 1:1 en cadence et entrée progressive seulement (cross-rate / entrelacé restent image entière).",
