@@ -1,7 +1,10 @@
 {
-  "version": "0.7.0",
-  "date": "2026-07-11",
+  "version": "0.7.1",
+  "date": "2026-07-12",
   "changes": {
+    "Réglages mode tranche (0.7.1)": [
+      "Exposition des réglages du mode tranche dans le panneau ⚙ Réglages et la palette (config_schema, scope system) : slice_mode. Schéma/UI seulement — aucun changement de comportement du script."
+    ],
     "Nouveautés (0.7.0)": [
       "`resample: \"bilinear_fast\"` — noyau bilinéaire C FUSIONNÉ (les passes lignes/colonnes du point fixe séparable sont fusionnées par ligne de sortie : ligne v-interpolée dans un tampon résident L1/L2 immédiatement consommé par la passe horizontale, écriture DIRECTE dans la bande de sortie) → trafic mémoire ≈ lecture des 2 lignes source + écriture de la ligne de sortie, au lieu de ~6 passes tampon numpy. Sortie OCTET-IDENTIQUE au bilinéaire numpy (même arithmétique point fixe, validé np.array_equal 8/10 bits, bandé et whole-frame, Y et chroma). Banc nœud 30 (6240R, 1 cœur cpuset = nœud chargé, uint8 4:2:0 bandé) : 1080p→720p 18,2→5,9 ms/trame (54,9→169 fps, ×3,1) ; 720p→1080p 30,9→8,3 ms (32,4→121 fps, ×3,7) — l'upscale 50p redevient tenable avec marge là où numpy échouait. Distribution ZÉRO FRICTION : l'image bobi-compute n'ayant ni compilateur ni numba, le .so pré-buildé (x86_64, -mavx2, seule dépendance memcpy@GLIBC_2.14) est EMBARQUÉ en base64 dans le script (fichier unique poussé par l'agent, aucune image à rebuilder), écrit ATOMIQUEMENT dans /tmp (temp + os.replace — jamais de troncature d'un .so mmappé) puis chargé via ctypes. Repli AUTO sur bilinear numpy à la moindre anomalie (arch non-x86_64, CPU sans AVX2, ABI, chargement, appel ≠ 0) — le plugin ne crashe jamais pour une dépendance ; rééchantillonnage EFFECTIF exposé dans GET /state (resample_effective). L'identité 1:1 et nearest restent numpy (déjà optimaux). Source/build/bancs dans tools/ (fused_resize.c, build_fused.sh, embed_so.py, bench_fused.py, test_integration.py). Défaut inchangé (bilinear) — bilinear_fast est opt-in en attendant du temps de vol."
     ],
