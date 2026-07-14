@@ -1,0 +1,8 @@
+{
+  "plugin.udc.current": "courant",
+  "plugin.udc.out_current": "Sortie courante",
+  "plugin.udc.field_order": "Ordre des champs",
+  "plugin.udc.fo_tff": "TFF — champ haut d'abord",
+  "plugin.udc.fo_bff": "BFF — champ bas d'abord",
+  "plugin.udc.scan_i_help": "Sortie ENTRELACÉE : 1 grain = 1 champ (½ hauteur), à la cadence champ. Une source progressive est découpée en 2 champs du même instant ; une source entrelacée reste champ-natif (aucun tissage)."
+}

@@ -31,13 +31,36 @@ Sur la page **Câbles**, si une source et une destination ont des **formats inco
 - `nearest` : « au plus proche », repli qualité minimal (~2 ms/trame).
 | Cadence | 25, 50, et cadences fractionnaires exactes (23.976, 29.97, 59.94) — conversion par répétition/saut d'images |
 | Chroma | 4:2:0, 4:2:2, 4:4:4 |
+| Balayage | **progressif ↔ entrelacé**, dans les deux sens (voir ci-dessous) |
+
+## Balayage : entrelacé en entrée ET en sortie
+
+Le format de sortie porte un **balayage** (`scan`) et, s'il est entrelacé, un **ordre de champ**
+(`field_order` : TFF/BFF). Choisir un format entrelacé dans le sélecteur (ex. « HD 1920×1080i50 »)
+suffit : l'UDC écrit alors un vrai flux entrelacé — **1 grain = 1 champ**, à la cadence champ.
+
+Les quatre conversions :
+
+| Entrée → sortie | Ce que fait l'UDC |
+|-----------------|-------------------|
+| p → p | Rééchantillonnage d'image (historique). |
+| i → p | **Tissage** des 2 champs puis rééchantillonnage. ⚠ Ce n'est **pas un désentrelaceur** : sur du mouvement, le peigne de la source reste (et un redimensionnement vertical l'étale). Un désentrelaceur (bob/bwdif) reste à faire. |
+| p → i | Chaque champ est prélevé **à son propre instant** : une source 1080p50 donne un **vrai** 1080i50 (2 instants par image, mouvement à 50 Hz), une source 1080p25 donne du PsF (les 2 champs viennent de la même image, sans peigne). |
+| i → i | **Champ-natif de bout en bout** : chaque champ est rééchantillonné tel quel (c'est une image progressive de demi-hauteur). Aucun tissage, donc **aucune contamination entre champs** — et c'est aussi le chemin le moins cher. |
+
+> **Règle** : on ne redimensionne **jamais** deux champs entrelacés comme une image pleine — cela
+> mélangerait des lignes venant de deux instants différents (peigne étalé sur les lignes voisines).
+
+Le **genlock** reste valable en entrelacé : la sortie est calée sur la grille PTP à la cadence
+**image**, et les 2 champs d'une image portent les index `image×2` et `image×2+1` — la parité ne
+peut donc pas s'inverser dans le temps.
 
 ## Mode tranche (latence réduite)
 
 En conversion **à cadence identique** (entrée et sortie au même fps) d'une source progressive, l'UDC peut convertir et publier sa sortie **bande par bande** au fil de l'arrivée de la source (mode tranche MXL) : l'étage UDC n'ajoute alors plus ~1 image de latence de traversée.
 
 - **Opt-in** : paramètre `slice_mode` au déploiement (désactivé par défaut — comportement historique strictement inchangé).
-- Conversion de cadence (fps différents) ou source entrelacée → chemin classique.
+- Conversion de cadence (fps différents), source entrelacée **ou sortie entrelacée** → chemin classique (un grain entrelacé est un champ, pas une image à découper en bandes).
 - Le rendu bandé est identique au rendu plein.
 
 ## Notes

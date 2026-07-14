@@ -6,8 +6,13 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # UDC plugin — Up/Down/Cross converter GÉOMÉTRIQUE. Adapte n'importe quelle entrée
 # vidéo du pipeline MXL vers un format de SORTIE cible : résolution (up/down),
-# frame rate (cross) et chroma (4:2:0/4:2:2/4:4:4). Moteur numpy pur (pas de ffmpeg) :
-# rééchantillonnage bilinéaire des plans Y/U/V + conversion de cadence sample-and-hold.
+# frame rate (cross), BALAYAGE (p ↔ i) et chroma (4:2:0/4:2:2/4:4:4). Moteur numpy pur (pas de
+# ffmpeg) : rééchantillonnage bilinéaire des plans Y/U/V + conversion de cadence sample-and-hold.
+#
+# BALAYAGE (0.9.0) : la sortie sait être ENTRELACÉE (`scan`/`field_order`) — 1 grain = 1 CHAMP,
+# index = trame×2 + parité, flowDef interlaced_tff|bff (cf. bloc « Sortie shm » plus bas). Les 4
+# combinaisons : p→p, i→p (tissage), p→i et i→i (CHAMP-NATIF) — cf. _worker_il.
+# On ne rééchantillonne JAMAIS deux champs entrelacés comme une image pleine.
 # `resample: bilinear_fast` → noyau C FUSIONNÉ embarqué (×3-4, octet-identique, repli auto).
 #   Entrée : input_shm (câblable à chaud) ; le format d'entrée est INJECTÉ au câblage
 #            (input_format), avec repli auto-détection depuis la taille du shm.
@@ -492,16 +497,67 @@ def _frame_size(w, h, chroma):
     cw, ch = _CHROMA_DIV[_norm_chroma(chroma)]
     return (w * h + 2 * (w // cw) * (h // ch)) * _BPS
 
+def _split_fields(frame_bytes, w, h, chroma):
+    """SORTIE ENTRELACÉE — découpe une TRAME planar pleine (Y|Cb|Cr) en ses 2 CHAMPS.
+    Champ de parité p = lignes p::2 des TROIS plans (la chroma suit le même découpage : 4:2:2 →
+    champ chroma = ½ largeur × ½ hauteur de trame ; 4:2:0 → ¼) — exactement le `full[k][fld::2]`
+    du générateur de mire du moteur 2110 et le `canvas[p::2]` du multiview, seules références.
+    Le découpage est fait au niveau OCTET (une ligne = rb octets contigus) → valide en 8/10/12 bits.
+    Renvoie (champ_pair, champ_impair) en uint8 1-D. Parité PAIRE = lignes PAIRES = champ HAUT ;
+    l'ordre de champ (tff/bff) est DÉCLARÉ dans le flowDef et n'inverse PAS cette correspondance
+    (il dit seulement lequel des deux part le premier sur le fil)."""
+    cw, ch = _CHROMA_DIV[_norm_chroma(chroma)]
+    arr = np.frombuffer(frame_bytes, dtype=np.uint8)
+    y_rb = w * _BPS; c_rb = (w // cw) * _BPS
+    y_sz = y_rb * h;  c_sz = c_rb * (h // ch)
+    segs = ((0, y_sz, y_rb), (y_sz, y_sz + c_sz, c_rb), (y_sz + c_sz, y_sz + 2 * c_sz, c_rb))
+    return tuple(np.concatenate([arr[a:b].reshape(-1, rb)[p::2].ravel() for (a, b, rb) in segs])
+                 for p in (0, 1))
+
 # ─── État runtime (tout hot-mutable sous state_lock) ─────────
 def _norm_out(src):
-    """Normalise un format de sortie depuis un dict (params ou body /params)."""
+    """Normalise un format de sortie depuis un dict (params ou body /params).
+    `scan` = p|i (BALAYAGE de sortie) ; `field_order` = tff|bff (défaut par résolution, MÊME
+    convention que app.scripts.field_order : HD/UHD = TFF, SD ≤ 576 = BFF)."""
     w = int(src.get("width") or 1280);  w -= w % 2
     h = int(src.get("height") or 720);  h -= h % 2
-    fps = int(round(float(src.get("fps") or 25))) or 25
+    fps = float(src.get("fps") or 25) or 25
+    fps = int(round(fps)) if abs(fps - round(fps)) < 0.01 else fps
+    scan = "i" if str(src.get("scan") or "p").strip().lower().startswith("i") else "p"
+    fo = str(src.get("field_order") or "").strip().lower()
+    if fo not in ("tff", "bff"):
+        fo = "bff" if 0 < h <= 576 else "tff"
+    # Un entrelacé exige une hauteur de TRAME paire ET une hauteur de CHAMP compatible chroma
+    # (4:2:0 : le champ chroma = (h/2)/2 lignes) — sinon on retombe en progressif (pas de mensonge).
+    chroma = _norm_chroma(src.get("chroma"))
+    _ch = _CHROMA_DIV[chroma][1]
+    if scan == "i" and (h % 2 or (h // 2) % _ch):
+        scan = "p"
     return {{
         "width": w, "height": h, "fps": fps,
-        "chroma": _norm_chroma(src.get("chroma")),
+        "chroma": chroma, "scan": scan, "field_order": fo,
     }}
+
+def _out_il(out):
+    """Sortie ENTRELACÉE ? (balayage i, validé par _norm_out)."""
+    return str((out or {{}}).get("scan") or "p") == "i"
+
+def _out_rate_nd(out):
+    """Cadence de TRAME de la sortie (num, den). CONVENTION DE TOUTE LA CHAÎNE : un format
+    entrelacé est réglé à la cadence CHAMP (« 1080i50 » → fps=50 dans la palette) — cf. multiview
+    et moteur 2110 (`if scan == "i" and fps > 30: fps /= 2`). Le flowDef, le worker et la grille
+    de genlock travaillent en cadence TRAME (25) : 1 trame convertie = 2 grains-champs émis."""
+    fn, fd = _rate_nd((out or {{}}).get("fps"))
+    if _out_il(out) and (fn / fd) > 30:
+        if fn % 2 == 0: fn //= 2      # 50/1 → 25/1
+        else:           fd *= 2       # 60000/1001 → 30000/1001 (59,94i → 29,97)
+    return fn, fd
+
+def _out_period(out):
+    fn, fd = _out_rate_nd(out); return fd / fn
+
+def _out_fps_frame(out):
+    fn, fd = _out_rate_nd(out); return fn / fd
 
 state_lock = threading.Lock()
 state = {{
@@ -554,6 +610,7 @@ class ControlHandler(BaseHTTPRequestHandler):
                     "input_detected":   metrics.get("input_detected"),
                     "out":              dict(state["out"]),
                     "shm_out":          SHM_OUT,
+                    "out_interlaced":   _out_il(state["out"]),
                     "converting":       metrics.get("converting"),
                     "fps":              metrics.get("fps"),
                     "genlock":          state["genlock"],
@@ -580,9 +637,13 @@ class ControlHandler(BaseHTTPRequestHandler):
             # Réglage du format de SORTIE + genlock à chaud → rebuild du pipeline interne.
             with state_lock:
                 merged = dict(state["out"])
-                for k in ("width", "height", "fps", "chroma"):
+                for k in ("width", "height", "fps", "chroma", "scan", "field_order"):
                     if k in (body or {{}}):
                         merged[k] = body[k]
+                # Changement de format SANS `field_order` explicite → on le laisse redériver de la
+                # hauteur (défaut par résolution) plutôt que de traîner celui du format précédent.
+                if "field_order" not in (body or {{}}) and ("height" in (body or {{}})):
+                    merged.pop("field_order", None)
                 state["out"] = _norm_out(merged)
                 if "genlock" in (body or {{}}):
                     state["genlock"] = bool(body["genlock"])
@@ -598,35 +659,95 @@ threading.Thread(target=lambda: HTTPServer(("0.0.0.0", 8082), ControlHandler).se
                  daemon=True).start()
 
 # ─── Sortie shm (recréée si la taille de frame change) ──────
+# CONTRAT MXL DE L'ENTRELACÉ (identique au txgen du moteur 2110 et au multiview 0.41 — seules
+# références qui font foi) :
+#   flowDef : frame_width/frame_height = dims de TRAME (1920×1080) + interlace_mode =
+#             interlaced_tff|interlaced_bff + grain_rate = cadence TRAME (25/1)
+#   libmxl  : dimensionne chaque grain à 1 CHAMP (½ hauteur) et DOUBLE la cadence de grain (50/s)
+#   écriture: 2 grains-CHAMPS par trame, aux index CHAMP = trame×2 + parité
+#             (index PAIR = lignes PAIRES = champ HAUT ; index IMPAIR = lignes impaires)
+# Jusqu'en 0.8.x l'UDC ne passait JAMAIS `interlace=` au Writer : il DÉCLARAIT ce qu'il écrivait
+# (progressif) — mais il ne savait donc pas produire un slot TX « 1080i50 ». C'est corrigé ici.
 out_writer = None
 out_sig = None
+out_geo = None       # (w, h, chroma, interlacé) du Writer courant → découpage en champs
+_il_frame = 0        # compteur de TRAME (mode libre) → index de champ = trame×2 + parité
+_il_last_base = -1   # dernière base de TRAME émise (garde-fou de monotonie stricte, cf. _il_base)
 
 def open_out(out, slice_h=0):
     """(Ré)crée le Writer de sortie MXL si le format de sortie (ou slice_height) change.
     MODE TRANCHE : slice_h > 0 → le flowDef porte slice_height, libmxl publie le grain en
-    N = hauteur/slice_h tranches (commit progressif) ; 0/absent → flowDef inchangé."""
-    global out_writer, out_sig
-    sig = (int(out["width"]), int(out["height"]), str(out["chroma"]), BIT_DEPTH, str(out["fps"]),
-           int(slice_h))
+    N = hauteur/slice_h tranches (commit progressif) ; 0/absent → flowDef inchangé.
+    ENTRELACÉ : `interlace` + cadence TRAME dans le flowDef ; libmxl alloue des grains-CHAMPS."""
+    global out_writer, out_sig, out_geo, _il_frame, _il_last_base
+    il = _out_il(out)
+    il_mode = (("interlaced_bff" if out.get("field_order") == "bff" else "interlaced_tff")
+               if il else "progressive")
+    fn, fd = _out_rate_nd(out)          # cadence TRAME (l'entrelacé est réglé en cadence champ)
+    sig = (int(out["width"]), int(out["height"]), str(out["chroma"]), BIT_DEPTH, fn, fd,
+           il_mode, int(slice_h))
     if out_writer is not None and out_sig == sig:
         return
     if out_writer is not None:
         try: out_writer.close()
         except Exception: pass
-    fn, fd = _rate_nd(out["fps"])
     out_writer = bobimxl.Writer(inst, SHM_OUT, int(out["width"]), int(out["height"]),
                                 str(out["chroma"]), BIT_DEPTH, fn, fd,
-                                index_mode=("tai" if GENLOCK else "free"),
+                                index_mode=("tai" if GENLOCK else "free"), interlace=il_mode,
                                 **({{"slice_height": int(slice_h)}} if slice_h else {{}}))
     out_sig = sig
-    print(f"sortie MXL (re)créée {{SHM_OUT}} {{out['width']}}x{{out['height']}} {{out['chroma']}}")
+    out_geo = (int(out["width"]), int(out["height"]), str(out["chroma"]), il)
+    _il_frame = 0
+    _il_last_base = -1
+    print(f"sortie MXL (re)créée {{SHM_OUT}} {{out['width']}}x{{out['height']}}"
+          f"{{'i' + (out.get('field_order') or '') if il else 'p'}} {{out['chroma']}} "
+          f"{{fn}}/{{fd}} trames/s"
+          + (" — 2 grains-champs par trame" if il else ""))
 
 out_idx = 1   # compteur de frames de sortie (1 = première valide)
 
+def _il_base():
+    """SORTIE ENTRELACÉE — base de TRAME des index de champ (index de champ = base×2 + parité).
+    index_mode tai → _next_index() est l'index de trame TAI de la cadence TRAME du Writer (grille
+    PTP) ; sinon compteur libre. STRICTEMENT CROISSANTE (garde-fou : une micro-dérive entre la
+    grille d'émission et la grille TAI pourrait rendre deux fois le MÊME index → on réécrirait des
+    champs DÉJÀ PUBLIÉS, donc un demi-peigne visible chez le consommateur). Base monotone ⇒ parité
+    stable dans le temps (un champ qui saute inverserait la parité = peigne permanent)."""
+    global _il_frame, _il_last_base
+    base = (int(out_writer._next_index()) if out_writer.index_mode == "tai" else _il_frame)
+    _il_frame += 1
+    if base <= _il_last_base:
+        base = _il_last_base + 1
+    _il_last_base = base
+    return base
+
+def write_field(base, p, fld):
+    """Écrit UN champ (parité p) dans le grain d'index base×2 + p."""
+    if out_writer is None: return
+    try:
+        src = (np.frombuffer(fld, dtype=np.uint8)
+               if isinstance(fld, (bytes, bytearray)) else np.asarray(fld).view(np.uint8))
+        _i, gi, vw = out_writer.open_grain(index=base * 2 + p)
+        vw[:len(src)] = src
+        out_writer.commit(gi)
+    except Exception:
+        pass
+
 def write_out(frame_bytes, frame_size, ts=None):
+    """Émet UNE trame convertie. Sortie progressive → 1 grain. Sortie ENTRELACÉE → la trame est
+    DÉCOUPÉE en 2 champs (lignes paires / impaires) écrits en 2 grains (contrat ci-dessus). Ce
+    chemin « trame entière » sert au NOIR (pas d'entrée) et au maintien : les 2 champs viennent
+    alors du même instant, ce qui est exactement ce qu'on veut d'une image fixe."""
     global out_idx
     if out_writer is None: return
     try:
+        if out_geo and out_geo[3]:
+            f0, f1 = _split_fields(frame_bytes, out_geo[0], out_geo[1], out_geo[2])
+            base = _il_base()
+            write_field(base, 0, f0)
+            write_field(base, 1, f1)
+            out_idx += 1
+            return
         _i, gi, vw = out_writer.open_grain()       # index tai (genlock) ou compteur libre
         vw[:len(frame_bytes)] = np.frombuffer(frame_bytes, dtype=np.uint8)
         out_writer.commit(gi)
@@ -828,6 +949,140 @@ def convert_frame(raw, in_w, in_h, in_chroma, out):
 
 engine_gen = 0   # incrémenté à chaque (re)build : le worker s'arrête quand il change
 
+def _worker_il(my_gen, r, in_shm_name, layout, out, genlock):
+    """SORTIE ENTRELACÉE (p → i ET i → i). Un grain = 1 CHAMP ; on émet le champ PAIR au point de
+    grille de la TRAME et le champ IMPAIR une DEMI-période plus tard, aux index base×2 + parité.
+
+    ── ÉCHANTILLONNAGE TEMPOREL (ce qui fait qu'un « i50 » est vraiment un i50) ─────────────────
+    Chaque champ est produit AU MOMENT OÙ IL EST ÉMIS, à partir de l'entrée la plus fraîche à cet
+    instant. C'est le seul point de conception qui compte ici, et il tombe juste tout seul :
+      • 1080p50 → 1080i50 : les 2 champs sont pris à 20 ms d'écart → ils portent DEUX instants
+        différents = un VRAI entrelacé 50 Hz. (Si on avait découpé une seule trame en 2 champs,
+        on aurait sorti du PsF 25 Hz dans un slot annoncé i50 : le mouvement aurait été à
+        demi-cadence — exactement le genre de demi-vérité qu'on refuse.)
+      • 1080p25 → 1080i25 : l'entrée ne change pas entre les 2 champs → les 2 champs viennent de
+        la MÊME trame = PsF, sans peigne. C'est le résultat correct pour une source 25p.
+      • cross-rate quelconque : maintien (sample-and-hold) du plus frais à l'instant du champ.
+
+    ── RÉÉCHANTILLONNAGE (le piège) ────────────────────────────────────────────────────────────
+    On ne redimensionne JAMAIS deux champs entrelacés comme une image pleine (un redimensionnement
+    vertical mélangerait des lignes de DEUX instants → peigne étalé sur les lignes voisines).
+      • entrée PROGRESSIVE : la trame est convertie en entier (aucun piège, c'est une image), et
+        le champ de parité p en est extrait (lignes p::2) à l'instant de l'émission.
+      • entrée ENTRELACÉE : CHAMP-NATIF. Chaque champ d'entrée est une image PROGRESSIVE de
+        demi-hauteur : on le rééchantillonne tel quel (même noyau que le progressif) vers un
+        champ de sortie. AUCUN tissage, AUCUN re-découpage — c'est à la fois plus JUSTE (zéro
+        contamination inter-champ, mesurée) et moins cher (banc : cf. meta.json).
+        Limite assumée : les 2 champs ont un décalage vertical d'½ ligne de trame ; on les
+        redimensionne avec la même grille centrée → erreur de phase verticale ≤ ¼ ligne de sortie
+        en cas de mise à l'échelle verticale (NULLE si la hauteur ne change pas : grille identité
+        = copie exacte).
+
+    ── PARITÉ ──────────────────────────────────────────────────────────────────────────────────
+    Parité d'entrée = parité de sortie (index PAIR = lignes PAIRES, des deux côtés) ; l'ordre de
+    champ (tff/bff) est DÉCLARÉ dans le flowDef et ne change PAS cette correspondance (il dit
+    seulement lequel part le premier sur le fil). En cas de retard, on RESYNCHRONISE toujours sur
+    un point de grille de TRAME (phase 0) → la parité ne peut pas s'inverser."""
+    global out_idx
+    in_w, in_h, in_chroma, in_fps, _ifs, in_il = layout
+    ow, oh = int(out["width"]), int(out["height"])
+    out_fld = dict(out); out_fld["height"] = oh // 2      # cible d'un CHAMP de sortie
+    out_frame_size = _frame_size(ow, oh, _norm_chroma(out["chroma"]))
+    out_fld_size = _frame_size(ow, oh // 2, _norm_chroma(out["chroma"]))
+    fh_in = in_h // 2                                     # hauteur d'un CHAMP d'entrée
+    in_fld_size = _frame_size(in_w, fh_in, in_chroma)
+    in_frame_size = _frame_size(in_w, in_h, in_chroma)
+
+    fld_cache = [None, None]   # entrée ENTRELACÉE : dernier CHAMP converti par parité
+    frm_cache = None           # entrée PROGRESSIVE : dernière TRAME convertie (découpée à l'émission)
+    last_index = -1
+    interval = _out_period(out)                # période de TRAME (exacte)
+    half = interval / 2.0                      # période de CHAMP
+    next_t = _grid_next(time.time(), interval) if genlock else time.time()
+    phase = 0                                  # 0 = prochain champ à émettre = PAIR
+    base = 0
+    last = time.time(); cnt = 0
+    ts_read = None; cur_transit_ms = None
+
+    def _poll():
+        """Lit l'entrée si un nouveau grain est là et met à jour le cache converti."""
+        nonlocal last_index, frm_cache, ts_read, cur_transit_ms
+        got = r.get_latest()
+        if got is None or got[0] == last_index:
+            return
+        fi = got[0]
+        ts_read = time.time_ns()
+        cur_transit_ms = (bobimxl.now_tai() - r.last_write_time()) / 1e6
+        try:
+            if in_il:
+                # CHAMP-NATIF : convertit le champ de tête ET, si un index a été sauté (poll 2 ms
+                # vs 20 ms de période champ : ne devrait pas arriver), le précédent → les DEUX
+                # parités restent fraîches. Un champ manquant est MAINTENU (jamais remplacé par
+                # l'autre parité : ça inverserait le peigne).
+                for cand in ((fi - 1, fi) if 0 <= fi - 1 > last_index else (fi,)):
+                    g = got if cand == fi else r.get(cand, timeout_ns=2_000_000)
+                    if g is None or len(g[2]) < in_fld_size:
+                        continue
+                    conv = convert_frame(bytes(g[2][:in_fld_size]), in_w, fh_in, in_chroma, out_fld)
+                    if conv is not None and len(conv) == out_fld_size:
+                        fld_cache[cand % 2] = conv       # parité d'entrée = parité de sortie
+            else:
+                if len(got[2]) >= in_frame_size:
+                    conv = convert_frame(bytes(got[2][:in_frame_size]), in_w, in_h, in_chroma, out)
+                    if conv is not None and len(conv) == out_frame_size:
+                        frm_cache = conv
+        except Exception:
+            pass
+        last_index = fi
+
+    def _field(p):
+        """Champ de parité p À ÉMETTRE MAINTENANT (entrée progressive → découpe la trame la plus
+        fraîche À CET INSTANT ; entrée entrelacée → dernier champ converti de cette parité)."""
+        if in_il:
+            return fld_cache[p]
+        if frm_cache is None:
+            return None
+        return _split_fields(frm_cache, ow, oh, _norm_chroma(out["chroma"]))[p]
+
+    while engine_gen == my_gen:
+        _poll()
+        now = time.time()
+        if now < next_t:
+            time.sleep(0.002); continue
+        fld = _field(phase)
+        if fld is None:                       # pas encore de champ de cette parité → on attend
+            time.sleep(0.002); continue
+        if phase == 0:
+            base = _il_base()                 # base de TRAME (grille TAI ou compteur libre)
+            write_field(base, 0, fld)
+            phase = 1
+            next_t += half
+            # PAS de resynchro ici : une TRAME COMMENCÉE DOIT ÊTRE TERMINÉE. Si le champ pair est
+            # parti en retard, le champ impair part au plus tôt (next_t déjà dépassé → émission à
+            # l'itération suivante). Resynchroniser au milieu d'une trame LÂCHERAIT le champ impair
+            # → parité inversée à la trame suivante = peigne permanent. (Mesuré au harnais : c'est
+            # exactement ce qui se produisait — la sortie ne portait plus que des index PAIRS.)
+        else:
+            write_field(base, 1, fld)
+            phase = 0
+            next_t += half
+            if next_t < now:      # retard → resync sur la grille de TRAME (frontière de trame :
+                                  # la parité est sauve, on repart forcément sur un champ PAIR)
+                next_t = _grid_next(now, interval) if genlock else now + interval
+            out_idx += 1
+            if cur_transit_ms is not None:
+                lat_in.push(cur_transit_ms)
+                own_lat.push((time.time_ns() - ts_read) / 1e6)
+            cnt += 1
+            if cnt >= 25:
+                with metrics_lock:
+                    metrics["fps"] = round(cnt / (now - last), 1) if now > last else 0.0
+                    metrics["frame_index"] = out_idx
+                    v = lat_in.avg()
+                    metrics["inputs_latency_ms"] = {{in_shm_name: v}} if v is not None else {{}}
+                    metrics["own_latency_ms"] = own_lat.avg()
+                last = now; cnt = 0
+
 def _worker_slices(my_gen, r, in_shm_name, layout, out, out_frame_size, slice_h, genlock):
     """MODE TRANCHE (cadence 1:1, entrée progressive) : suit le grain de TÊTE de la source
     (get_slice, réveil à chaque commit partiel du producteur), convertit et écrit la sortie
@@ -858,9 +1113,9 @@ def _worker_slices(my_gen, r, in_shm_name, layout, out, out_frame_size, slice_h,
     c_v = cache_buf[ysz + csz:ysz + 2 * csz].view(_NP_DT).reshape(uvh_o, uvw_o)
     cached = None
     last_index = -1
-    interval = _period_s(out["fps"])          # période exacte (cadence rationnelle)
+    interval = _out_period(out)               # période de TRAME exacte (cadence rationnelle)
     next_t = _grid_next(time.time(), interval) if genlock else time.time()
-    fps_num, fps_den = _rate_nd(out["fps"])
+    fps_num, fps_den = _out_rate_nd(out)
     def _grid_ns_out(k):
         return round(k * 1_000_000_000 * fps_den // fps_num)
     frame_k = 0
@@ -1003,7 +1258,20 @@ def worker(my_gen, in_path, layout, out, out_frame_size, slice_h=0):
     """Lit le ring d'entrée, convertit en numpy à l'arrivée des frames fraîches, et émet
     à la cadence de SORTIE (sample-and-hold) → up/down (résolution), cross (fps) et chroma.
     La conversion ne tourne qu'à l'arrivée d'une nouvelle frame ; l'émission est cadencée.
-    slice_h > 0 (MODE TRANCHE, éligibilité vérifiée par main) → délègue à _worker_slices."""
+    slice_h > 0 (MODE TRANCHE, éligibilité vérifiée par main) → délègue à _worker_slices.
+    SORTIE ENTRELACÉE (p→i comme i→i) → délègue à _worker_il (1 grain = 1 champ).
+
+    Les 4 combinaisons :
+      p → p : chemin historique (rééchantillonnage de trame). INCHANGÉ.
+      i → p : TISSAGE des 2 grains-champs (_weave_grain) puis rééchantillonnage de la trame —
+              PAS de désentrelaceur : sur du mouvement le peigne de la source subsiste (et un
+              redimensionnement vertical l'étale sur les lignes voisines). Comportement 0.8.0,
+              INCHANGÉ ici — un désentrelaceur (bob/bwdif) reste à faire.
+      p → i : _worker_il — la trame progressive est convertie en entier (aucun piège : c'est une
+              image), et CHAQUE CHAMP est extrait à SON instant d'émission → 1080p50 → 1080i50
+              donne un VRAI 50 Hz (2 instants), 1080p25 → 1080i25 donne du PsF (même trame).
+      i → i : _worker_il, CHAMP-NATIF — chaque champ d'entrée est rééchantillonné comme l'image
+              progressive de demi-hauteur qu'il est. On ne tisse JAMAIS pour redimensionner."""
     in_w, in_h, in_chroma, in_fps, in_frame_size, in_il = layout
     in_shm_name = os.path.basename(in_path)
     with state_lock:
@@ -1011,6 +1279,13 @@ def worker(my_gen, in_path, layout, out, out_frame_size, slice_h=0):
     try:
         r = bobimxl.Reader(inst, in_shm_name)
     except Exception:
+        return
+    if _out_il(out):
+        try:
+            _worker_il(my_gen, r, in_shm_name, layout, out, genlock)
+        finally:
+            try: r.close()
+            except Exception: pass
         return
     if slice_h > 0:
         try:
@@ -1021,10 +1296,10 @@ def worker(my_gen, in_path, layout, out, out_frame_size, slice_h=0):
         return
     last_index = -1
     cached = None
-    interval = _period_s(out["fps"])          # période exacte (cadence rationnelle)
+    interval = _out_period(out)               # période de TRAME exacte (cadence rationnelle)
     next_t = _grid_next(time.time(), interval) if genlock else time.time()
     # Timestamp de sortie exact (arithmétique entière, pas de conversion float → ns)
-    fps_num, fps_den = _rate_nd(out["fps"])
+    fps_num, fps_den = _out_rate_nd(out)
     def _grid_ns_out(k):
         return round(k * 1_000_000_000 * fps_den // fps_num)
     frame_k = 0
@@ -1144,15 +1419,17 @@ def main():
             except Exception:
                 layout = None
 
-        # MODE TRANCHE : éligibilité — cadence 1:1 (in_fps == out_fps arrondis), entrée
-        # PROGRESSIVE et hauteur de sortie découpable (_out_slice_h). Sinon slice_h = 0 →
-        # chemin historique STRICTEMENT inchangé (flowDef de sortie sans slice_height).
+        # MODE TRANCHE : éligibilité — cadence de TRAME 1:1 (in_fps == out_fps arrondis), entrée
+        # PROGRESSIVE, SORTIE PROGRESSIVE (un grain entrelacé = 1 champ, pas une trame à découper
+        # en bandes — même exclusion que le multiview et le moteur 2110) et hauteur de sortie
+        # découpable (_out_slice_h). Sinon slice_h = 0 → chemin historique STRICTEMENT inchangé.
         slice_h = 0
-        if SLICE_MODE and layout is not None and in_prog and int(layout[3]) == int(out["fps"]):
+        if (SLICE_MODE and layout is not None and in_prog and not _out_il(out)
+                and int(layout[3]) == int(round(_out_fps_frame(out)))):
             slice_h = _out_slice_h(int(out["height"]))
 
-        sig = (in_shm, layout, out["width"], out["height"], out["fps"], out["chroma"], genlock,
-               slice_h)
+        sig = (in_shm, layout, out["width"], out["height"], out["fps"], out["chroma"],
+               out["scan"], out["field_order"], genlock, slice_h)
 
         if sig != cur_sig:
             teardown()
@@ -1172,14 +1449,18 @@ def main():
                 th_work.start()
                 worker_active = True
                 in_w, in_h, in_chroma, in_fps, _ifs, _il = layout
+                _os = ("i" + (out.get("field_order") or "")) if _out_il(out) else "p"
                 print(f"UDC: {{in_w}}x{{in_h}}{{'i' if _il else 'p'}} {{in_chroma}}@{{in_fps}} → "
-                      f"{{out['width']}}x{{out['height']}} {{out['chroma']}}@{{out['fps']}}"
+                      f"{{out['width']}}x{{out['height']}}{{_os}} {{out['chroma']}}@"
+                      f"{{round(_out_fps_frame(out), 3)}} trames/s"
+                      + (" [champ-natif]" if (_il and _out_il(out)) else "")
+                      + (" [découpage en champs]" if (not _il and _out_il(out)) else "")
                       + (f" [tranches sh={{slice_h}}]" if slice_h else ""))
             black_next = time.time()
 
         # Pas de conversion active → émet du noir au format de sortie à OUT_FPS (genlock : sur grille).
         if not worker_active:
-            interval = _period_s(out["fps"])      # période exacte (cadence rationnelle)
+            interval = _out_period(out)           # période de TRAME exacte (cadence rationnelle)
             now = time.time()
             if genlock and black_next <= now - interval:
                 black_next = _grid_next(now, interval)

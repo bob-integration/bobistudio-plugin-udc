@@ -1,0 +1,8 @@
+{
+  "plugin.udc.current": "current",
+  "plugin.udc.out_current": "Current output",
+  "plugin.udc.field_order": "Field order",
+  "plugin.udc.fo_tff": "TFF — top field first",
+  "plugin.udc.fo_bff": "BFF — bottom field first",
+  "plugin.udc.scan_i_help": "INTERLACED output: 1 grain = 1 field (half height), at field rate. A progressive source is split into 2 fields of the same instant; an interlaced source stays field-native (no weaving)."
+}
