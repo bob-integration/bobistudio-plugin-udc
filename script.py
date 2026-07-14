@@ -457,6 +457,37 @@ def _bpp(chroma):
 V_HEADER_SIZE = 64
 V_RING_SIZE   = CONFIG.get("shm_video_ring", 10)
 
+def _weave_grain(r, head, w, frame_h, chroma, field_order):
+    """ENTRELACÉ NATIF (modèle SDK MXL) : 1 grain = 1 CHAMP (½ hauteur). Tisse les 2 grains-
+    champs de la DERNIÈRE TRAME COMPLÈTE (index PAIR = 1er champ ; tff → lignes paires, bff →
+    impaires — convention unique du projet, cf. recorder/2110_io) en une trame planar pleine
+    (Y puis U puis V). None si la paire n'est pas lisible."""
+    fi = (head - 1) // 2
+    if fi < 0:
+        return None
+    g0 = r.get(2 * fi); g1 = r.get(2 * fi + 1)
+    if g0 is None or g1 is None:
+        return None
+    cw, ch = _CHROMA_DIV[_norm_chroma(chroma)]
+    gh = frame_h // 2                          # hauteur d'un CHAMP
+    y_sz = w * gh * _BPS
+    uv_w = w // cw
+    uv_sz = uv_w * (gh // ch) * _BPS
+    if len(g0[2]) != y_sz + 2 * uv_sz or len(g1[2]) != y_sz + 2 * uv_sz:
+        return None
+    a_b, b_b = bytes(g0[2]), bytes(g1[2])
+    bff = (field_order == "bff")
+    out = bytearray(); off = 0
+    for (psz, rb) in ((y_sz, w * _BPS), (uv_sz, uv_w * _BPS), (uv_sz, uv_w * _BPS)):
+        a = np.frombuffer(a_b, dtype=np.uint8, count=psz, offset=off).reshape(-1, rb)
+        b = np.frombuffer(b_b, dtype=np.uint8, count=psz, offset=off).reshape(-1, rb)
+        fr = np.empty((a.shape[0] * 2, rb), dtype=np.uint8)
+        if bff: fr[1::2] = a; fr[0::2] = b
+        else:   fr[0::2] = a; fr[1::2] = b
+        out += fr.tobytes(); off += psz
+    return bytes(out)
+
+
 def _frame_size(w, h, chroma):
     cw, ch = _CHROMA_DIV[_norm_chroma(chroma)]
     return (w * h + 2 * (w // cw) * (h // ch)) * _BPS
@@ -806,7 +837,7 @@ def _worker_slices(my_gen, r, in_shm_name, layout, out, out_frame_size, slice_h,
     historique via write_out. Budget d'attente borné à 1,5 période : source en retard →
     repli sur le grain COMPLET précédent, commit FINAL garanti dans tous les cas."""
     global out_idx
-    in_w, in_h, in_chroma, in_fps, in_frame_size = layout
+    in_w, in_h, in_chroma, in_fps, in_frame_size, _il = layout   # _il : entrelacé → non éligible ici
     icw, ich = _CHROMA_DIV[in_chroma]
     ocw, och = _CHROMA_DIV[_norm_chroma(out["chroma"])]
     ow, oh = int(out["width"]), int(out["height"])
@@ -973,7 +1004,7 @@ def worker(my_gen, in_path, layout, out, out_frame_size, slice_h=0):
     à la cadence de SORTIE (sample-and-hold) → up/down (résolution), cross (fps) et chroma.
     La conversion ne tourne qu'à l'arrivée d'une nouvelle frame ; l'émission est cadencée.
     slice_h > 0 (MODE TRANCHE, éligibilité vérifiée par main) → délègue à _worker_slices."""
-    in_w, in_h, in_chroma, in_fps, in_frame_size = layout
+    in_w, in_h, in_chroma, in_fps, in_frame_size, in_il = layout
     in_shm_name = os.path.basename(in_path)
     with state_lock:
         genlock = state["genlock"]
@@ -1010,7 +1041,14 @@ def worker(my_gen, in_path, layout, out, out_frame_size, slice_h=0):
                 ts_read = time.time_ns()                                   # instant de lecture
                 cur_transit_ms = (bobimxl.now_tai() - r.last_write_time()) / 1e6   # TRANSIT
                 try:
-                    raw = bytes(got[2])
+                    if in_il:
+                        # ENTRELACÉ NATIF : 1 grain = 1 CHAMP → tisser les 2 champs de la
+                        # dernière trame complète (index PAIR = 1er champ) avant conversion.
+                        raw = _weave_grain(r, fi, in_w, in_h, in_chroma, in_il)
+                        if raw is None:
+                            time.sleep(0.002); continue
+                    else:
+                        raw = bytes(got[2])
                     conv = convert_frame(raw, in_w, in_h, in_chroma, out)
                     if conv is not None and len(conv) == out_frame_size:
                         cached = conv
@@ -1086,11 +1124,23 @@ def main():
             try:
                 _r = bobimxl.Reader(inst, in_shm); _f = _r.format(); _r.close()
                 if _f:
-                    _fps = max(1, round(_f["fps_num"] / _f["fps_den"]))
-                    layout = (_f["width"], _f["height"], _f["chroma"], _fps,
-                              _frame_size(_f["width"], _f["height"], _f["chroma"]))
-                    in_prog = not str(_f.get("interlace_mode")
-                                      or "progressive").startswith("interlaced")
+                    in_prog = not bool(_f.get("interlaced"))
+                    # ENTRELACÉ NATIF : `width`/`height`/`fps_*` de reader.format() sont les
+                    # dims/cadence de GRAIN (= CHAMP). L'UDC convertit des TRAMES → le layout
+                    # d'entrée doit être celui de la TRAME (`frame_height`, cadence trame) et le
+                    # worker TISSE les 2 grains-champs. Avant : un champ de 540 lignes était
+                    # rééchantillonné comme une image pleine (étirement vertical ×2).
+                    if in_prog:
+                        _fps = max(1, round(_f["fps_num"] / _f["fps_den"]))
+                        _h = _f["height"]
+                        _il = None
+                    else:
+                        _fps = max(1, round((_f.get("frame_fps_num") or _f["fps_num"])
+                                            / (_f.get("frame_fps_den") or _f["fps_den"])))
+                        _h = int(_f.get("frame_height") or _f["height"] * 2)
+                        _il = str(_f.get("field_order") or "tff").lower()
+                    layout = (_f["width"], _h, _f["chroma"], _fps,
+                              _frame_size(_f["width"], _h, _f["chroma"]), _il)
             except Exception:
                 layout = None
 
@@ -1121,8 +1171,8 @@ def main():
                           daemon=True)
                 th_work.start()
                 worker_active = True
-                in_w, in_h, in_chroma, in_fps, _ifs = layout
-                print(f"UDC: {{in_w}}x{{in_h}} {{in_chroma}}@{{in_fps}} → "
+                in_w, in_h, in_chroma, in_fps, _ifs, _il = layout
+                print(f"UDC: {{in_w}}x{{in_h}}{{'i' if _il else 'p'}} {{in_chroma}}@{{in_fps}} → "
                       f"{{out['width']}}x{{out['height']}} {{out['chroma']}}@{{out['fps']}}"
                       + (f" [tranches sh={{slice_h}}]" if slice_h else ""))
             black_next = time.time()

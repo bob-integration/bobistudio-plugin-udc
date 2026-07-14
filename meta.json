@@ -1,7 +1,11 @@
 {
-  "version": "0.7.2",
-  "date": "2026-07-12",
+  "version": "0.8.0",
+  "date": "2026-07-14",
   "changes": {
+    "Sources ENTRELACÉES NATIVES (0.8.0)": [
+      "Sur une source entrelacée native, l'UDC lisait `height`/`fps` de reader.format() — les dims/cadence de GRAIN (= CHAMP) — et rééchantillonnait un CHAMP de 540 lignes comme une image pleine : ÉTIREMENT VERTICAL ×2 (image écrasée), à la cadence champ. `interlace_mode` n'était lu que pour désactiver le mode tranche.",
+      "FIX : le layout d'entrée est désormais celui de la TRAME (frame_height + cadence trame) ; le worker TISSE les 2 grains-champs de la dernière trame complète (index PAIR = 1er champ ; tff → lignes paires, bff → impaires) avant conversion. Sortie progressive (tissage simple, PAS de désentrelaceur : sur du mouvement fort le peigne subsiste après rééchantillonnage — un désentrelacement propre reste à faire)."
+    ],
     "Masquage UI mode tranche (0.7.2)": [
       "Clés du mode tranche (slice_mode) marquées hidden:true dans le config_schema : plus rendues dans la palette ni le panneau ⚙ — pilotage par le réglage global Réglages → Vidéo « Mode tranche » (slice_mode_global). Les clés restent dans le schéma : coercion, déploiement et API inchangés."
     ],
