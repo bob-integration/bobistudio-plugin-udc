@@ -4,5 +4,19 @@
   "plugin.udc.field_order": "Ordre des champs",
   "plugin.udc.fo_tff": "TFF — champ haut d'abord",
   "plugin.udc.fo_bff": "BFF — champ bas d'abord",
-  "plugin.udc.scan_i_help": "Sortie ENTRELACÉE : 1 grain = 1 champ (½ hauteur), à la cadence champ. Une source progressive est découpée en 2 champs du même instant ; une source entrelacée reste champ-natif (aucun tissage)."
+  "plugin.udc.scan_i_help": "Sortie ENTRELACÉE : 1 grain = 1 champ (½ hauteur), à la cadence champ. Une source progressive est découpée en 2 champs du même instant ; une source entrelacée reste champ-natif (aucun tissage).",
+  "plugin.udc.applied": "appliqué",
+  "plugin.udc.deint_title": "Désentrelacement (entrée entrelacée → sortie progressive)",
+  "plugin.udc.deint_lbl": "Méthode",
+  "plugin.udc.deint_bob": "Bob — un champ = une image (rapide, sans peigne)",
+  "plugin.udc.deint_weave": "Tissage — les 2 champs recollés (peigne sur le mouvement)",
+  "plugin.udc.deint_bwdif": "Bwdif — adaptatif au mouvement (indisponible)",
+  "plugin.udc.deint_help": "Bob : chaque champ devient une image entière par interpolation verticale. Aucun peigne, jamais, et aucune latence ajoutée — mais on perd la moitié de la résolution verticale MÊME sur le détail fixe (mollesse, scintillement de ligne). Tissage : résolution verticale intégrale sur l'image FIXE, mais le peigne du mouvement subsiste et le rééchantillonnage vertical l'étale sur les lignes voisines.",
+  "plugin.udc.deint_bwdif_why": "Bwdif (par pixel : zone fixe → tissage, résolution verticale intégrale ; zone en mouvement → interpolation, aucun peigne — au prix d'un champ de latence, ≈ 20 ms en 50i) N'EST PAS disponible : mesuré à 40,6 ms par champ en numpy pur sur le banc (Xeon 6240R, cœur seul, hors rééchantillonnage), soit 2× le budget de 20 ms en 50p. Il demande un noyau C — chantier séparé, non engagé.",
+  "plugin.udc.deint_na_p": "Sans objet : la source d'entrée est progressive — il n'y a pas de champs à désentrelacer.",
+  "plugin.udc.deint_na_i": "Sans objet : la sortie est entrelacée — la chaîne reste champ-natif de bout en bout (aucun tissage, aucun désentrelacement).",
+  "plugin.udc.rate_lbl": "Cadence de sortie",
+  "plugin.udc.rate_field": "une image par CHAMP (tous les instants, fluidité maximale)",
+  "plugin.udc.rate_frame": "une image par TRAME (moitié de charge en aval, moitié des instants jetée)",
+  "plugin.udc.rate_free": "cadence libre (conversion de cadence)"
 }

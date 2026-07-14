@@ -106,6 +106,91 @@ window.MXLPlugins.udc = (function () {
         el.textContent = `${T('plugin.udc.out_current')} : ${out.width}×${out.height}${scanTxt}${out.fps} · ${chromaTxt(out.chroma)}`;
     }
 
+    // ── DÉSENTRELACEMENT (i → p) ────────────────────────────────────────────────────────────
+    // Pertinent UNIQUEMENT quand l'entrée est ENTRELACÉE et la sortie PROGRESSIVE (i → i est
+    // champ-natif : rien à désentrelacer ; p → * n'a pas de champs). Dans les autres cas les
+    // contrôles sont DÉSACTIVÉS **avec la raison affichée** (règle du projet : jamais de
+    // contrôle muet). bwdif est présenté en option DÉSACTIVÉE avec son coût mesuré — on ne le
+    // masque pas (l'opérateur doit savoir qu'il existe et pourquoi il ne l'a pas).
+    function renderDeint(st) {
+        const sel = q('.udc-deint'), rateSel = q('.udc-rate'), help = q('.udc-deint-help'),
+              why = q('.udc-deint-why'), title = q('.udc-deint-title'),
+              lbl = q('.udc-deint-lbl'), rlbl = q('.udc-rate-lbl');
+        if (!sel) return;
+        const d = st.input_detected || {};
+        const inIl = !!d.interlaced, outIl = (st.out || {}).scan === 'i';
+        const on = inIl && !outIl;
+        if (title) title.textContent = T('plugin.udc.deint_title');
+        if (lbl) lbl.textContent = T('plugin.udc.deint_lbl');
+        if (rlbl) rlbl.textContent = T('plugin.udc.rate_lbl');
+        if (!sel.dataset.built) {
+            const unavail = (st.deint_unavailable || {}).bwdif;
+            sel.innerHTML =
+                `<option value="bob">${T('plugin.udc.deint_bob')}</option>` +
+                `<option value="weave">${T('plugin.udc.deint_weave')}</option>` +
+                `<option value="bwdif" disabled>${T('plugin.udc.deint_bwdif')}</option>`;
+            sel.dataset.built = '1';
+            sel.dataset.unavail = unavail || '';
+            sel.onchange = () => setDeint(sel.value);
+        }
+        if (!sel.dataset.dirty) sel.value = st.deint || 'bob';
+        // Cadence de sortie : dérivée de la CADENCE DE SORTIE seule (une seule source de vérité,
+        // pas de second réglage qui pourrait la contredire) — le sélecteur POSTe simplement fps.
+        const inFps = Math.round(d.fps || 25);            // cadence TRAME de la source
+        const outFps = Math.round(st.out_frame_fps || 0);
+        if (rateSel) {
+            const opts = [
+                { v: 2 * inFps, k: 'plugin.udc.rate_field' },
+                { v: inFps, k: 'plugin.udc.rate_frame' },
+            ];
+            const html = opts.map(o => `<option value="${o.v}">${o.v}p · ${T(o.k)}</option>`).join('');
+            if (rateSel.dataset.sig !== String(inFps)) {
+                rateSel.innerHTML = html; rateSel.dataset.sig = String(inFps);
+                rateSel.onchange = () => setRate(parseInt(rateSel.value));
+            }
+            const match = Array.from(rateSel.options).find(o => parseInt(o.value) === outFps);
+            if (match) rateSel.value = match.value;
+            else if (outFps) {
+                // Cadence libre (cross-rate) : on ne ment pas, on l'affiche telle quelle.
+                const o = document.createElement('option');
+                o.value = outFps; o.textContent = `${outFps}p · ${T('plugin.udc.rate_free')}`;
+                rateSel.insertBefore(o, rateSel.firstChild); rateSel.value = String(outFps);
+            }
+            rateSel.disabled = !on;
+        }
+        sel.disabled = !on;
+        if (help) {
+            help.textContent = on ? T('plugin.udc.deint_help')
+                : (!inIl ? T('plugin.udc.deint_na_p') : T('plugin.udc.deint_na_i'));
+        }
+        if (why) why.textContent = on ? ((st.deint_unavailable || {}).bwdif
+            ? T('plugin.udc.deint_bwdif_why') : '') : '';
+    }
+
+    async function setDeint(v) {
+        const msg = q('.udc-deint-msg'), sel = q('.udc-deint');
+        if (sel) sel.dataset.dirty = '1';
+        try {
+            const r = await api('/params', { deint: v });
+            if (msg) msg.textContent = r.ok ? '✓ ' + T('plugin.udc.applied') : '✕';
+            if (r.ok) TOAST(T('plugin.udc.deint_title') + ' : ' + v, 'info');
+        } catch (e) { if (msg) msg.textContent = '✕ ' + e.message; }
+        if (sel) delete sel.dataset.dirty;
+        setTimeout(() => { if (msg) msg.textContent = ''; }, 3000);
+        refresh();
+    }
+
+    async function setRate(fps) {
+        const msg = q('.udc-deint-msg');
+        if (!fps) return;
+        try {
+            const r = await api('/params', { fps: fps, scan: 'p' });
+            if (msg) msg.textContent = r.ok ? '✓ ' + T('plugin.udc.applied') : '✕';
+        } catch (e) { if (msg) msg.textContent = '✕ ' + e.message; }
+        setTimeout(() => { if (msg) msg.textContent = ''; }, 3000);
+        refresh();
+    }
+
     function renderGenlock(st) {
         const chk = q('.udc-genlock-chk');
         if (chk && !_genlockPending) chk.checked = !!st.genlock;
@@ -119,6 +204,7 @@ window.MXLPlugins.udc = (function () {
         renderInput(st);
         renderLatency(st);
         renderOutCur(st.out || {});
+        renderDeint(st);
         renderGenlock(st);
     }
 

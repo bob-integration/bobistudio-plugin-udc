@@ -77,6 +77,23 @@ SLICE_MODE = _slm if isinstance(_slm, bool) else str(_slm).strip().lower() in ("
 _rs = str(CONFIG.get("resample") or "bilinear").strip().lower()
 RESAMPLE = _rs if _rs in ("bilinear", "bilinear_fast", "nearest") else "bilinear"
 
+# ── DÉSENTRELACEMENT (i → p seulement ; 0.10.0) ──────────────────────────────────────────────
+#   weave = TISSAGE : les 2 champs sont recollés en une trame. Résolution verticale INTÉGRALE
+#           sur l'image fixe, mais sur du MOUVEMENT le peigne de la source subsiste (et un
+#           rééchantillonnage vertical l'ÉTALE sur les lignes voisines). Comportement ≤ 0.9.0.
+#   bob   = chaque CHAMP devient une image entière par interpolation verticale (le champ est
+#           rééchantillonné vers la hauteur de sortie, avec correction de PHASE : le champ pair
+#           est ½ ligne de trame au-dessus du champ impair — sans cette correction, la sortie
+#           50p sauterait verticalement à 25 Hz). Zéro peigne, JAMAIS ; zéro latence (un champ
+#           suffit) ; coût ~3,8 ms/image (banc 6240R, noyau C). Défaut depuis 0.10.0.
+#           Défaut assumé : on perd la moitié de la résolution verticale MÊME sur une image fixe.
+#   bwdif = NON IMPLÉMENTÉ : mesuré 40,6 ms/champ en numpy pur sur le banc (Xeon 6240R, cœur
+#           seul, hors rééchantillonnage) contre un budget de 20 ms/champ en 50p → 2× hors
+#           budget. Il demande un noyau C (chantier séparé, cf. help.md). L'UI le présente
+#           DÉSACTIVÉ avec cette raison plutôt que de mentir en repliant silencieusement.
+_di = str(CONFIG.get("deint") or "bob").strip().lower()
+DEINT = _di if _di in ("weave", "bob") else "bob"
+
 def _out_slice_h(oh):
     """MODE TRANCHE — slice_height de la SORTIE (même algo que pyramide _proxy_slice_h) : le
     plus petit diviseur sh de oh avec sh ≥ max(1, oh // 30) (~30 tranches ; 1080→36, 720→24).
@@ -565,12 +582,13 @@ state = {{
     "input_format": CONFIG.get("input_format") or None,   # {{w,h,fps,chroma}} ou None
     "out":          _norm_out(CONFIG),
     "genlock":      GENLOCK,
+    "deint":        DEINT,     # i → p : bob (défaut) | weave — hot-mutable via /params
 }}
 
 metrics_lock = threading.Lock()
 metrics = {{"fps": 0.0, "frame_index": 0, "input_detected": None,
            "converting": False, "inputs_latency_ms": {{}}, "own_latency_ms": None,
-           "slice_mode": False, "plugin_version": PLUGIN_VERSION}}
+           "slice_mode": False, "deint": DEINT, "plugin_version": PLUGIN_VERSION}}
 
 bus_error = threading.Event()
 def _handle_sigbus(signum, frame):
@@ -614,6 +632,11 @@ class ControlHandler(BaseHTTPRequestHandler):
                     "converting":       metrics.get("converting"),
                     "fps":              metrics.get("fps"),
                     "genlock":          state["genlock"],
+                    "deint":            state["deint"],
+                    "deint_modes":      ["weave", "bob"],   # bwdif : cf. deint_unavailable
+                    "deint_unavailable": {{"bwdif": "numpy 40,6 ms/champ > budget 20 ms (50p)"}},
+                    "deint_latency_fields": 0,   # bob/weave : aucun champ de latence ajouté
+                    "out_frame_fps":    round(_out_fps_frame(state["out"]), 3),
                     "resample":         RESAMPLE,
                     "resample_effective": RESAMPLE_EFFECTIVE,
                     "inputs_latency_ms": dict(metrics.get("inputs_latency_ms") or {{}}),
@@ -647,6 +670,15 @@ class ControlHandler(BaseHTTPRequestHandler):
                 state["out"] = _norm_out(merged)
                 if "genlock" in (body or {{}}):
                     state["genlock"] = bool(body["genlock"])
+                if "deint" in (body or {{}}):
+                    # i → p seulement. Valeur inconnue (dont "bwdif", non implémenté) → REFUS
+                    # explicite : on ne replie pas en silence sur un autre désentrelaceur.
+                    _v = str(body["deint"] or "").strip().lower()
+                    if _v not in ("weave", "bob"):
+                        self._reply(400, {{"error": "deint inconnu",
+                                          "accepted": ["weave", "bob"]}})
+                        return
+                    state["deint"] = _v
             self._reply(200, {{"ok": True}})
         else:
             self._reply(404, {{"error": "not found"}})
@@ -786,19 +818,27 @@ def input_layout(file_size, input_format):
 # own 61,9 ms whole-frame / 29,3 ms bandé). Poids quantifiés à _FRAC bits, deux passes entières
 # lignes→colonnes (élimine astype(float32)/clip/round flottants). Écart vs float : ±1 LSB par
 # passe d'arrondi (borné ~±2 LSB au total) — ACCEPTÉ ; l'identité 1:1 reste une copie EXACTE.
-def _plane_map(sh, sw, th, tw):
+def _plane_map(sh, sw, th, tw, yshift=0.0):
     """Précalcule le mapping de rééchantillonnage d'un plan (sh,sw) → (th,tw), UNE fois par
     worker/format (pas par trame). BILINÉAIRE (défaut) : indices lignes/colonnes (y0c/y1c,
     x0c/x1c) + poids entiers POINT FIXE _ACC pré-broadcastés (w = rint(frac·2^_FRAC),
     iw = 2^_FRAC − w) — même grille ys/xs/floor/clip que l'ancien float, seule la pondération
     est quantifiée. NEAREST (repli qualité `resample`) : indices arrondis yn/xn, gather pur.
     None si la grille est inchangée (identité = simple copie) ; idy/idx = axe inchangé →
-    passe sautée (exacte). `req` = ligne source requise par ligne de sortie (cf. _rows_ready)."""
-    if sh == th and sw == tw:
+    passe sautée (exacte). `req` = ligne source requise par ligne de sortie (cf. _rows_ready).
+
+    yshift (BOB, désentrelacement) : décalage de PHASE verticale, en lignes SOURCE, ajouté à la
+    grille d'échantillonnage. Un champ n'est pas co-situé avec la trame : la ligne k du champ de
+    parité p occupe la ligne de trame 2k + p. La ligne de sortie i vise la coordonnée de TRAME
+    fc = (i+½)·(h_trame/th) − ½, soit en coordonnée de CHAMP (fc − p)/2 = ys_défaut + ¼ − p/2 :
+    yshift = +0,25 pour le champ PAIR, −0,25 pour le champ IMPAIR. Sans cette correction les deux
+    champs seraient rendus à la MÊME hauteur → l'image sauterait verticalement d'½ ligne à 25 Hz."""
+    if sh == th and sw == tw and not yshift:
         return None
-    ys = (np.arange(th) + 0.5) * (sh / th) - 0.5
+    ys = (np.arange(th) + 0.5) * (sh / th) - 0.5 + yshift
     xs = (np.arange(tw) + 0.5) * (sw / tw) - 0.5
-    m = {{"idy": sh == th, "idx": sw == tw, "nearest": RESAMPLE == "nearest"}}
+    m = {{"idy": (sh == th and not yshift), "idx": sw == tw,
+         "nearest": RESAMPLE == "nearest"}}
     if m["nearest"]:
         m["yn"] = np.clip(np.rint(ys), 0, sh - 1).astype(np.int64)
         m["xn"] = np.clip(np.rint(xs), 0, sw - 1).astype(np.int64)
@@ -905,25 +945,27 @@ def _resize_band(plane, m, a, b, out2d, sc=None):
 
 _map_cache = {{}}   # (sh,sw,th,tw) → _plane_map (formats peu nombreux ; borné, cf. _get_map)
 
-def _get_map(sh, sw, th, tw):
+def _get_map(sh, sw, th, tw, yshift=0.0):
     """Mapping mémoïsé (le chemin historique convertit CHAQUE trame : ne pas recalculer les
-    indices/poids par trame). Lecture seule après création → partage inter-threads sûr."""
-    key = (sh, sw, th, tw)
+    indices/poids par trame). Lecture seule après création → partage inter-threads sûr.
+    yshift fait partie de la clé (bob : 2 grilles, une par parité de champ)."""
+    key = (sh, sw, th, tw, yshift)
     m = _map_cache.get(key)
     if m is None:
         if len(_map_cache) > 32:   # garde-fou (formats à chaud) — jamais atteint en pratique
             _map_cache.clear()
-        m = _map_cache[key] = _plane_map(sh, sw, th, tw)
+        m = _map_cache[key] = _plane_map(sh, sw, th, tw, yshift)
     return m
 
-def _resize_plane(plane, th, tw):
+def _resize_plane(plane, th, tw, yshift=0.0):
     """Rééchantillonnage bilinéaire point fixe, dtype-safe (uint8/uint16). plane (h,w) → (th,tw).
-    Délègue au kernel bandé sur [0, th) → strictement identique au chemin par bandes."""
+    Délègue au kernel bandé sur [0, th) → strictement identique au chemin par bandes.
+    yshift ≠ 0 (bob) → grille décalée : jamais l'identité, même à taille égale."""
     sh, sw = plane.shape
-    if sh == th and sw == tw:
+    if sh == th and sw == tw and not yshift:
         return plane
     out = np.empty((th, tw), dtype=_NP_DT)
-    _resize_band(plane, _get_map(sh, sw, th, tw), 0, th, out)
+    _resize_band(plane, _get_map(sh, sw, th, tw, yshift), 0, th, out)
     return out
 
 def convert_frame(raw, in_w, in_h, in_chroma, out):
@@ -945,6 +987,34 @@ def convert_frame(raw, in_w, in_h, in_chroma, out):
     out_y = _resize_plane(plane_y, oh, ow)
     out_u = _resize_plane(plane_u, oh // och, ow // ocw)
     out_v = _resize_plane(plane_v, oh // och, ow // ocw)
+    return out_y.tobytes() + out_u.tobytes() + out_v.tobytes()
+
+def convert_field_bob(raw, in_w, fh, in_chroma, p, out):
+    """DÉSENTRELACEMENT « BOB » (i → p) : UN CHAMP (parité p, fh lignes) → UNE TRAME de sortie
+    ENTIÈRE. Le champ est une image progressive de demi-hauteur : on le rééchantillonne
+    directement vers la géométrie de sortie (interpolation verticale ×2 quand la hauteur ne
+    change pas), avec la correction de PHASE de la parité (yshift = +¼ / −¼ ligne de champ,
+    cf. _plane_map). Conséquences, dans l'ordre où elles comptent :
+      • AUCUN peigne, jamais : une seule instant temporel entre dans l'image.
+      • Zéro latence ajoutée : le champ courant suffit (contrairement à bwdif).
+      • On perd la moitié de la résolution verticale MÊME sur une image fixe (le champ ne porte
+        qu'une ligne sur deux, et l'autre est interpolée alors qu'elle EXISTE dans l'autre champ).
+    Le tissage (_weave_grain) reste disponible pour les sources sans mouvement.
+    La chroma suit exactement la même structure de parité (ligne k du champ chroma = ligne 2k+p
+    du plan chroma de trame) → même yshift, quelle que soit la décimation verticale."""
+    icw, ich = _CHROMA_DIV[in_chroma]
+    ocw, och = _CHROMA_DIV[_norm_chroma(out["chroma"])]
+    ow, oh = int(out["width"]), int(out["height"])
+    yb = in_w * fh
+    uvw, uvh = in_w // icw, fh // ich
+    uvb = uvw * uvh
+    arr = np.frombuffer(raw, dtype=_NP_DT)
+    if arr.size < yb + 2 * uvb:
+        return None
+    ysh = 0.25 if (p % 2) == 0 else -0.25
+    out_y = _resize_plane(arr[0:yb].reshape(fh, in_w), oh, ow, ysh)
+    out_u = _resize_plane(arr[yb:yb + uvb].reshape(uvh, uvw), oh // och, ow // ocw, ysh)
+    out_v = _resize_plane(arr[yb + uvb:yb + 2 * uvb].reshape(uvh, uvw), oh // och, ow // ocw, ysh)
     return out_y.tobytes() + out_u.tobytes() + out_v.tobytes()
 
 engine_gen = 0   # incrémenté à chaque (re)build : le worker s'arrête quand il change
@@ -1263,10 +1333,17 @@ def worker(my_gen, in_path, layout, out, out_frame_size, slice_h=0):
 
     Les 4 combinaisons :
       p → p : chemin historique (rééchantillonnage de trame). INCHANGÉ.
-      i → p : TISSAGE des 2 grains-champs (_weave_grain) puis rééchantillonnage de la trame —
-              PAS de désentrelaceur : sur du mouvement le peigne de la source subsiste (et un
-              redimensionnement vertical l'étale sur les lignes voisines). Comportement 0.8.0,
-              INCHANGÉ ici — un désentrelaceur (bob/bwdif) reste à faire.
+      i → p : DÉSENTRELACEMENT, au choix de l'opérateur (`deint`, 0.10.0) —
+              bob (DÉFAUT) : chaque champ devient une image entière (interpolation verticale,
+                  phase corrigée par parité). Zéro peigne, zéro latence, ~3,8 ms/image ; moins net
+                  sur le détail FIXE (la moitié des lignes est interpolée). Cadence : 1 image par
+                  CHAMP si la sortie est plus rapide que la trame source (i50 → 50p), sinon
+                  1 image par TRAME (i50 → 25p, moitié des instants jetée).
+              weave (tissage) : les 2 champs recollés. Résolution verticale intégrale sur l'image
+                  FIXE, mais le PEIGNE du mouvement subsiste (et un rééchantillonnage vertical
+                  l'étale). Comportement ≤ 0.9.0.
+              bwdif : non implémenté (mesuré 40,6 ms/champ en numpy = 2× hors budget 50p) — cf.
+                  le bloc DÉSENTRELACEMENT en tête de fichier.
       p → i : _worker_il — la trame progressive est convertie en entier (aucun piège : c'est une
               image), et CHAQUE CHAMP est extrait à SON instant d'émission → 1080p50 → 1080i50
               donne un VRAI 50 Hz (2 instants), 1080p25 → 1080i25 donne du PsF (même trame).
@@ -1276,6 +1353,7 @@ def worker(my_gen, in_path, layout, out, out_frame_size, slice_h=0):
     in_shm_name = os.path.basename(in_path)
     with state_lock:
         genlock = state["genlock"]
+        deint = state["deint"]
     try:
         r = bobimxl.Reader(inst, in_shm_name)
     except Exception:
@@ -1296,6 +1374,19 @@ def worker(my_gen, in_path, layout, out, out_frame_size, slice_h=0):
         return
     last_index = -1
     cached = None
+    # ── i → p : DÉSENTRELACEMENT (0.10.0) ────────────────────────────────────────────────────
+    # deint=bob → 1 CHAMP = 1 trame de sortie (convert_field_bob). La CADENCE DE SORTIE découle
+    # de la cadence de sortie demandée, et rien d'autre (une seule source de vérité) :
+    #   out_fps > in_fps trame (ex. i50 → 50p) : STRIDE 1 — chaque champ est désentrelacé →
+    #       50 images/s portant 50 INSTANTS distincts (fluidité maximale, tous les instants).
+    #   out_fps ≤ in_fps trame (ex. i50 → 25p) : STRIDE 2 — seuls les champs PAIRS sont
+    #       désentrelacés → une image par TRAME : moitié moins de charge ici ET en aval, mais on
+    #       JETTE la moitié des instants. Parité FIXE (jamais alternée) : alterner ferait sauter
+    #       la phase verticale d'½ ligne à chaque image.
+    # deint=weave → chemin ≤ 0.9.0 (tissage des 2 champs), inchangé.
+    fh_in = in_h // 2
+    in_fld_size = _frame_size(in_w, fh_in, in_chroma)
+    fld_stride = 1 if _out_fps_frame(out) > float(in_fps) + 0.01 else 2
     interval = _out_period(out)               # période de TRAME exacte (cadence rationnelle)
     next_t = _grid_next(time.time(), interval) if genlock else time.time()
     # Timestamp de sortie exact (arithmétique entière, pas de conversion float → ns)
@@ -1316,17 +1407,30 @@ def worker(my_gen, in_path, layout, out, out_frame_size, slice_h=0):
                 ts_read = time.time_ns()                                   # instant de lecture
                 cur_transit_ms = (bobimxl.now_tai() - r.last_write_time()) / 1e6   # TRANSIT
                 try:
-                    if in_il:
-                        # ENTRELACÉ NATIF : 1 grain = 1 CHAMP → tisser les 2 champs de la
+                    if in_il and deint == "bob":
+                        # BOB : le grain EST un champ → une trame de sortie entière, sans peigne
+                        # (un seul instant dans l'image) et sans latence ajoutée.
+                        if fld_stride == 1 or (fi % 2) == 0:
+                            if len(got[2]) >= in_fld_size:
+                                conv = convert_field_bob(bytes(got[2][:in_fld_size]),
+                                                         in_w, fh_in, in_chroma, fi % 2, out)
+                                if conv is not None and len(conv) == out_frame_size:
+                                    cached = conv
+                        # champ IMPAIR en cadence trame (stride 2) : sciemment jeté.
+                    elif in_il:
+                        # TISSAGE (deint=weave) : 1 grain = 1 CHAMP → recoller les 2 champs de la
                         # dernière trame complète (index PAIR = 1er champ) avant conversion.
+                        # Résolution verticale intégrale, mais PEIGNE sur le mouvement.
                         raw = _weave_grain(r, fi, in_w, in_h, in_chroma, in_il)
                         if raw is None:
                             time.sleep(0.002); continue
+                        conv = convert_frame(raw, in_w, in_h, in_chroma, out)
+                        if conv is not None and len(conv) == out_frame_size:
+                            cached = conv
                     else:
-                        raw = bytes(got[2])
-                    conv = convert_frame(raw, in_w, in_h, in_chroma, out)
-                    if conv is not None and len(conv) == out_frame_size:
-                        cached = conv
+                        conv = convert_frame(bytes(got[2]), in_w, in_h, in_chroma, out)
+                        if conv is not None and len(conv) == out_frame_size:
+                            cached = conv
                 except Exception:
                     pass
             now = time.time()
@@ -1388,6 +1492,7 @@ def main():
             in_shm = state["input_shm"]
             out = dict(state["out"])
             genlock = state["genlock"]
+            deint = state["deint"]
 
         out_frame_size = _frame_size(out["width"], out["height"], out["chroma"])
 
@@ -1429,7 +1534,7 @@ def main():
             slice_h = _out_slice_h(int(out["height"]))
 
         sig = (in_shm, layout, out["width"], out["height"], out["fps"], out["chroma"],
-               out["scan"], out["field_order"], genlock, slice_h)
+               out["scan"], out["field_order"], genlock, slice_h, deint)
 
         if sig != cur_sig:
             teardown()
@@ -1437,9 +1542,11 @@ def main():
             except Exception: pass
             cur_sig = sig
             with metrics_lock:
+                metrics["deint"] = deint
                 metrics["input_detected"] = (
                     {{"width": layout[0], "height": layout[1], "chroma": layout[2],
-                      "fps": layout[3]}} if layout else None)
+                      "fps": layout[3], "interlaced": bool(layout[5]),
+                      "field_order": (layout[5] or None)}} if layout else None)
                 metrics["converting"] = bool(layout)
             if layout:
                 my_gen = engine_gen
@@ -1455,6 +1562,10 @@ def main():
                       f"{{round(_out_fps_frame(out), 3)}} trames/s"
                       + (" [champ-natif]" if (_il and _out_il(out)) else "")
                       + (" [découpage en champs]" if (not _il and _out_il(out)) else "")
+                      + ((f" [désentrelacement {{deint}}, "
+                          + ("1 image/champ]" if _out_fps_frame(out) > in_fps + 0.01
+                             else "1 image/trame]"))
+                         if (_il and not _out_il(out)) else "")
                       + (f" [tranches sh={{slice_h}}]" if slice_h else ""))
             black_next = time.time()
 

@@ -44,7 +44,7 @@ Les quatre conversions :
 | Entrée → sortie | Ce que fait l'UDC |
 |-----------------|-------------------|
 | p → p | Rééchantillonnage d'image (historique). |
-| i → p | **Tissage** des 2 champs puis rééchantillonnage. ⚠ Ce n'est **pas un désentrelaceur** : sur du mouvement, le peigne de la source reste (et un redimensionnement vertical l'étale). Un désentrelaceur (bob/bwdif) reste à faire. |
+| i → p | **Désentrelacement**, au choix de l'opérateur — voir la section ci-dessous. |
 | p → i | Chaque champ est prélevé **à son propre instant** : une source 1080p50 donne un **vrai** 1080i50 (2 instants par image, mouvement à 50 Hz), une source 1080p25 donne du PsF (les 2 champs viennent de la même image, sans peigne). |
 | i → i | **Champ-natif de bout en bout** : chaque champ est rééchantillonné tel quel (c'est une image progressive de demi-hauteur). Aucun tissage, donc **aucune contamination entre champs** — et c'est aussi le chemin le moins cher. |
 
@@ -54,6 +54,38 @@ Les quatre conversions :
 Le **genlock** reste valable en entrelacé : la sortie est calée sur la grille PTP à la cadence
 **image**, et les 2 champs d'une image portent les index `image×2` et `image×2+1` — la parité ne
 peut donc pas s'inverser dans le temps.
+
+## Désentrelacement (i → p)
+
+Deux méthodes, réglables à chaud dans le panneau du convertisseur :
+
+| Méthode | Ce qu'elle fait | Ce qu'on gagne | Ce qu'on perd |
+|---------|-----------------|----------------|---------------|
+| **Bob** *(défaut)* | Chaque **champ** devient une image entière (interpolation verticale, phase corrigée selon la parité). | **Aucun peigne, jamais.** Aucune latence ajoutée (un champ suffit). Le moins cher : **3,8 ms/image** en 1080i50 → 1080p (banc Xeon 6240R, noyau C). | La **moitié de la résolution verticale**, même sur une image **fixe** (une ligne sur deux est interpolée alors qu'elle existe dans l'autre champ) → mollesse et scintillement de ligne sur le détail fin. |
+| **Tissage** | Les 2 champs sont recollés en une image. | Résolution verticale **intégrale** sur l'image fixe. | Sur du **mouvement**, le peigne de la source subsiste — et le rééchantillonnage vertical **l'étale** sur les lignes voisines. |
+
+**Cadence de sortie** — elle découle du format de sortie choisi, et de rien d'autre :
+
+- sortie **plus rapide que la trame source** (1080i50 → **50p**) : **une image par champ** → les
+  50 instants par seconde de la source sont conservés (fluidité maximale) ;
+- sortie **à la cadence trame** (1080i50 → **25p**) : **une image par trame** → moitié moins de
+  charge ici **et en aval**, mais **on jette la moitié des instants** (un champ sur deux). La
+  parité traitée est fixe (jamais alternée : cela ferait sauter la phase verticale d'½ ligne).
+
+### Pourquoi pas bwdif ?
+
+**Bwdif** décide **par pixel** : zone fixe → tissage (résolution verticale intégrale), zone en
+mouvement → interpolation (aucun peigne). C'est le meilleur des deux mondes, au prix d'**un champ
+de latence** (≈ 20 ms en 50i : il lui faut le champ suivant pour décider).
+
+Il **n'est pas disponible** : son cœur, écrit en numpy pur (le moteur de l'UDC), a été **mesuré au
+banc à 40,6 ms par champ** (Xeon 6240R, plans Y+Cb+Cr d'un champ 1080i, **hors** rééchantillonnage)
+— contre un budget de **20 ms par champ** en 50p. Une variante allégée (sans détection sur le champ
+précédent, interpolation linéaire) reste à 30,4 ms : le problème n'est pas l'algorithme, c'est
+numpy (une dizaine de passes mémoire pleines par champ). Le rendre utilisable demande un **noyau C**
+(comme `fused_resize.c`, qui a déjà fait ×3-4 sur le rééchantillonnage) : c'est un **chantier
+séparé**, non engagé. En attendant, l'option est affichée **désactivée avec cette raison** plutôt
+que repliée en silence sur autre chose.
 
 ## Mode tranche (latence réduite)
 
