@@ -57,6 +57,63 @@
       "/state",
       "/params",
       "/input"
+    ],
+    "read_endpoints": [
+      "/state"
+    ]
+  },
+  "param_tree": {
+    "global_groups": [
+      {
+        "label": "Format de sortie",
+        "endpoint": "/params",
+        "path_prefix": "out",
+        "fields": {
+          "chroma": {
+            "label": "Chroma",
+            "type": "enum",
+            "options": ["420", "422", "444"],
+            "default": "422"
+          },
+          "scan": {
+            "label": "Balayage",
+            "type": "enum",
+            "options": ["p", "i"],
+            "default": "p"
+          },
+          "field_order": {
+            "label": "Ordre des champs",
+            "type": "enum",
+            "options": ["tff", "bff"],
+            "default": "tff"
+          }
+        }
+      },
+      {
+        "label": "Désentrelacement",
+        "endpoint": "/params",
+        "fields": {
+          "deint": {
+            "label": "Méthode",
+            "type": "enum",
+            "options": ["weave", "bob"],
+            "default": "bob",
+            "path": "deint"
+          }
+        }
+      },
+      {
+        "label": "Genlock",
+        "endpoint": "/params",
+        "fields": {
+          "genlock": {
+            "label": "Activé",
+            "type": "bool",
+            "default": true,
+            "path": "genlock"
+          }
+        }
+      }
     ]
   },
   "actions": [
