@@ -124,11 +124,13 @@ window.MXLPlugins.udc = (function () {
         if (lbl) lbl.textContent = T('plugin.udc.deint_lbl');
         if (rlbl) rlbl.textContent = T('plugin.udc.rate_lbl');
         if (!sel.dataset.built) {
+            // bwdif est ACTIF (noyau C, 0.13.0) ; il ne reste désactivé que si le script le
+            // signale indisponible (deint_unavailable.bwdif — ne devrait plus arriver).
             const unavail = (st.deint_unavailable || {}).bwdif;
             sel.innerHTML =
                 `<option value="bob">${T('plugin.udc.deint_bob')}</option>` +
                 `<option value="weave">${T('plugin.udc.deint_weave')}</option>` +
-                `<option value="bwdif" disabled>${T('plugin.udc.deint_bwdif')}</option>`;
+                `<option value="bwdif"${unavail ? ' disabled' : ''}>${T('plugin.udc.deint_bwdif')}</option>`;
             sel.dataset.built = '1';
             sel.dataset.unavail = unavail || '';
             sel.onchange = () => setDeint(sel.value);
@@ -163,8 +165,17 @@ window.MXLPlugins.udc = (function () {
             help.textContent = on ? T('plugin.udc.deint_help')
                 : (!inIl ? T('plugin.udc.deint_na_p') : T('plugin.udc.deint_na_i'));
         }
-        if (why) why.textContent = on ? ((st.deint_unavailable || {}).bwdif
-            ? T('plugin.udc.deint_bwdif_why') : '') : '';
+        // Note bwdif : son intérêt (adaptatif) + son coût (+1 champ de latence) quand il est
+        // SÉLECTIONNÉ ; avertissement si le noyau C n'a pas pu charger (repli numpy lent).
+        let whyTxt = '';
+        if (on) {
+            if ((st.deint_unavailable || {}).bwdif) whyTxt = T('plugin.udc.deint_bwdif_why');
+            else if ((st.deint || 'bob') === 'bwdif') {
+                whyTxt = T('plugin.udc.deint_bwdif_why');
+                if (st.deint_bwdif_native === false) whyTxt += ' ' + T('plugin.udc.deint_bwdif_fallback');
+            }
+        }
+        if (why) why.textContent = whyTxt;
     }
 
     async function setDeint(v) {
