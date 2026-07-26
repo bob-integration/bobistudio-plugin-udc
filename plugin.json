@@ -8,7 +8,7 @@
     "class": "mode-corrector",
     "oklch": "0.80 0.05 110"
   },
-  "version": "0.10.0",
+  "version": "0.11.0",
   "adapts_input": true,
   "description": "Convertisseur géométrique (up/down/cross) : adapte n'importe quelle entrée vidéo vers un format de sortie cible — résolution, frame rate, balayage (progressif ↔ entrelacé) et chroma (4:2:0/4:2:2/4:4:4). Désentrelacement i→p au choix (bob / tissage). Moteur numpy pur. Format de sortie réglable à chaud. La conversion d'espace colorimétrique est hors périmètre (plugin séparé à venir).",
   "nav": {
@@ -33,7 +33,8 @@
     "field_order": "",
     "chroma": "422",
     "genlock": true,
-    "deint": "bob"
+    "deint": "bob",
+    "log_level": "info"
   },
   "wiring": {
     "produces": [
@@ -72,19 +73,29 @@
           "chroma": {
             "label": "Chroma",
             "type": "enum",
-            "options": ["420", "422", "444"],
+            "options": [
+              "420",
+              "422",
+              "444"
+            ],
             "default": "422"
           },
           "scan": {
             "label": "Balayage",
             "type": "enum",
-            "options": ["p", "i"],
+            "options": [
+              "p",
+              "i"
+            ],
             "default": "p"
           },
           "field_order": {
             "label": "Ordre des champs",
             "type": "enum",
-            "options": ["tff", "bff"],
+            "options": [
+              "tff",
+              "bff"
+            ],
             "default": "tff"
           }
         }
@@ -96,7 +107,10 @@
           "deint": {
             "label": "Méthode",
             "type": "enum",
-            "options": ["weave", "bob"],
+            "options": [
+              "weave",
+              "bob"
+            ],
             "default": "bob",
             "path": "deint"
           }
@@ -192,6 +206,32 @@
       "help": "Suit une source tranchée au grain de tête (bande par bande) pour traiter l'image plus tôt (latence sous-image). Source non tranchée ou mode désactivé (défaut) = comportement historique. Conversion 1:1 en cadence et entrée progressive seulement (cross-rate / entrelacé restent image entière).",
       "default": false,
       "scope": "system"
+    },
+    {
+      "key": "log_level",
+      "type": "select",
+      "label": "Niveau de log",
+      "help": "Verbosité du journal du conteneur. Défaut « Événements » : les faits marquants (démarrage/arrêt, changement de format, reconnexion, repli sur un chemin dégradé, entrée qui apparaît ou disparaît) sont TOUJOURS écrits — après une panne le journal doit permettre de reconstituer l'histoire, et élever le niveau après coup ne récupère rien. Les métriques périodiques (fps, compteurs) ne sont PAS journalisées : elles sont déjà publiées sur :8080. « Détaillé » = lance-flammes par trame, à n'activer que le temps d'un diagnostic (le journal Docker n'est pas roté).",
+      "options": [
+        {
+          "value": "debug",
+          "label": "Détaillé (par trame — diagnostic ponctuel)"
+        },
+        {
+          "value": "info",
+          "label": "Événements (défaut)"
+        },
+        {
+          "value": "warning",
+          "label": "Anomalies seules"
+        },
+        {
+          "value": "error",
+          "label": "Erreurs seules"
+        }
+      ],
+      "default": "info",
+      "scope": "user"
     }
   ]
 }

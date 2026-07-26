@@ -51,6 +51,51 @@ own_lat = RollingMs()   # traitement PROPRE (conversion + maintien grille) → o
 CONFIG         = {config}
 HOSTNAME       = "{hostname}"
 PLUGIN_VERSION = "{plugin_version}"
+
+# ─── Niveau de log ─────────────────────────────────────────────────────────
+# `log_level` (config_schema du plugin, défaut « info ») filtre les impressions du script.
+# Le critère n'est PAS « verbeux vs silencieux » mais ÉVÉNEMENT vs MÉTRIQUE :
+#   debug   — le lance-flammes : par trame, par bande, décisions internes
+#   info    — ÉVÉNEMENTS rares et signifiants  ← DÉFAUT (toujours visible) : démarrage/
+#             arrêt, session ouverte/fermée, changement de format, reconnexion, repli sur
+#             un chemin dégradé, entrée qui apparaît/disparaît, rebascule.
+#   warning — anomalies et replis subis
+#   error   — échecs
+# RÈGLE 1 : après une panne, le journal PAR DÉFAUT doit permettre de RECONSTITUER
+#   l'histoire. Élever le niveau après coup ne récupère RIEN : ce qui n'a pas été écrit
+#   est perdu. On ne coupe donc pas l'information, on coupe la redondance.
+# RÈGLE 2 : une MÉTRIQUE PÉRIODIQUE (fps, compteurs) ne se journalise PAS — elle est déjà
+#   publiée sur :8080 et échantillonnée par l'orchestrateur. La journaliser duplique la
+#   mesure ET consomme la fenêtre de rétention (journal Docker non roté : le bruit purge
+#   les lignes utiles anciennes). Au mieux `debug`.
+# RÈGLE 3 : un événement qui peut partir EN RAFALE s'AGRÈGE sur une fenêtre et sort en UNE
+#   ligne périodique (« N frames lentes sur la dernière minute, pire … ») — le signal
+#   reste, le spam disparaît.
+# Réglable à chaud, sans redéployer, quand le plugin expose l'endpoint de contrôle :
+# POST :8082/log_level {{"level": "debug"}} (exposé aux macros via param_tree/actions).
+_LOG_ORDER = {{"debug": 10, "info": 20, "warning": 30, "error": 40}}
+LOG_LEVEL = str(CONFIG.get("log_level") or "info").strip().lower()
+if LOG_LEVEL not in _LOG_ORDER:
+    LOG_LEVEL = "info"
+_LOG_MIN = _LOG_ORDER[LOG_LEVEL]
+
+
+def log(msg, niveau="info"):
+    """Impression gatée par le niveau de log courant (défaut du message : « info »)."""
+    if _LOG_ORDER.get(niveau, 20) >= _LOG_MIN:
+        print(msg, flush=True)
+
+
+def set_log_level(niveau):
+    """Change le niveau à chaud. Renvoie True si le niveau est reconnu."""
+    global LOG_LEVEL, _LOG_MIN
+    lv = str(niveau or "").strip().lower()
+    if lv not in _LOG_ORDER:
+        return False
+    LOG_LEVEL, _LOG_MIN = lv, _LOG_ORDER[lv]
+    return True
+
+
 # Genlock broadcast : la sortie du convertisseur est calée en PHASE sur la grille PTP (CLOCK_REALTIME,
 # disciplinée phc2sys) à out_fps → write_ts = instant de grille, alignement epoch (pas de phase libre).
 # udc reste un convertisseur de cadence (sample-and-hold de l'entrée lue par index) ; seule la PHASE de
@@ -458,7 +503,7 @@ def _load_fused():
                        + [ctypes.c_int32] * 3 + [ctypes.c_void_p])
         return fn
     except Exception as e:
-        print(f"bilinear_fast indisponible ({{e}}) → repli bilinear numpy")
+        log(f"bilinear_fast indisponible ({{e}}) → repli bilinear numpy", "warning")
         return None
 
 _FUSED_FN = _load_fused()
@@ -592,7 +637,7 @@ metrics = {{"fps": 0.0, "frame_index": 0, "input_detected": None,
 
 bus_error = threading.Event()
 def _handle_sigbus(signum, frame):
-    print("SIGBUS reçu — réouverture des mmap")
+    log("SIGBUS reçu — réouverture des mmap", "warning")
     bus_error.set()
 signal.signal(signal.SIGBUS, _handle_sigbus)
 
@@ -731,10 +776,10 @@ def open_out(out, slice_h=0):
     out_geo = (int(out["width"]), int(out["height"]), str(out["chroma"]), il)
     _il_frame = 0
     _il_last_base = -1
-    print(f"sortie MXL (re)créée {{SHM_OUT}} {{out['width']}}x{{out['height']}}"
-          f"{{'i' + (out.get('field_order') or '') if il else 'p'}} {{out['chroma']}} "
-          f"{{fn}}/{{fd}} trames/s"
-          + (" — 2 grains-champs par trame" if il else ""))
+    log(f"sortie MXL (re)créée {{SHM_OUT}} {{out['width']}}x{{out['height']}}"
+        f"{{'i' + (out.get('field_order') or '') if il else 'p'}} {{out['chroma']}} "
+        f"{{fn}}/{{fd}} trames/s"
+        + (" — 2 grains-champs par trame" if il else ""), "info")
 
 out_idx = 1   # compteur de frames de sortie (1 = première valide)
 
@@ -1557,16 +1602,17 @@ def main():
                 worker_active = True
                 in_w, in_h, in_chroma, in_fps, _ifs, _il = layout
                 _os = ("i" + (out.get("field_order") or "")) if _out_il(out) else "p"
-                print(f"UDC: {{in_w}}x{{in_h}}{{'i' if _il else 'p'}} {{in_chroma}}@{{in_fps}} → "
-                      f"{{out['width']}}x{{out['height']}}{{_os}} {{out['chroma']}}@"
-                      f"{{round(_out_fps_frame(out), 3)}} trames/s"
-                      + (" [champ-natif]" if (_il and _out_il(out)) else "")
-                      + (" [découpage en champs]" if (not _il and _out_il(out)) else "")
-                      + ((f" [désentrelacement {{deint}}, "
-                          + ("1 image/champ]" if _out_fps_frame(out) > in_fps + 0.01
-                             else "1 image/trame]"))
-                         if (_il and not _out_il(out)) else "")
-                      + (f" [tranches sh={{slice_h}}]" if slice_h else ""))
+                # Changement de format d'entrée/sortie = ÉVÉNEMENT (visible par défaut).
+                log(f"UDC: {{in_w}}x{{in_h}}{{'i' if _il else 'p'}} {{in_chroma}}@{{in_fps}} → "
+                    f"{{out['width']}}x{{out['height']}}{{_os}} {{out['chroma']}}@"
+                    f"{{round(_out_fps_frame(out), 3)}} trames/s"
+                    + (" [champ-natif]" if (_il and _out_il(out)) else "")
+                    + (" [découpage en champs]" if (not _il and _out_il(out)) else "")
+                    + ((f" [désentrelacement {{deint}}, "
+                        + ("1 image/champ]" if _out_fps_frame(out) > in_fps + 0.01
+                           else "1 image/trame]"))
+                       if (_il and not _out_il(out)) else "")
+                    + (f" [tranches sh={{slice_h}}]" if slice_h else ""), "info")
             black_next = time.time()
 
         # Pas de conversion active → émet du noir au format de sortie à OUT_FPS (genlock : sur grille).

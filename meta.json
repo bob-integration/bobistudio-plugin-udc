@@ -1,7 +1,11 @@
 {
-  "version": "0.10.0",
-  "date": "2026-07-14",
+  "version": "0.11.0",
+  "date": "2026-07-26",
   "changes": {
+    "Niveau de log par plugin — silencieux par défaut (0.11.0)": [
+      "Nouveau réglage `log_level` (détaillé / événements / anomalies / erreurs, défaut « Événements »). Les impressions du script sont désormais classées ÉVÉNEMENT (démarrage, câblage d’une entrée, changement de format, reconnexion, repli) vs ANOMALIE (`warning`/`error`) : au niveau par défaut le journal raconte l’histoire du conteneur sans bavardage. Aucune métrique périodique n’est journalisée (le fps est publié sur :8080).",
+      "Pas encore d’endpoint /log_level sur ce plugin : le niveau est appliqué au (re)déploiement. Pilotable par macro via l’étape « config » (config_schema)."
+    ],
     "DÉSENTRELACEMENT i → p (0.10.0)": [
       "Le dernier trou de la matrice de balayage est comblé : i → p n'est plus un simple TISSAGE. Nouveau réglage `deint` (hot-mutable, POST /params, exposé dans GET /state) : **bob** (DÉFAUT) ou **weave** (tissage, comportement ≤ 0.9.0, conservé). BOB : chaque CHAMP devient une image entière — le champ (image progressive de demi-hauteur) est rééchantillonné directement vers la géométrie de sortie, avec CORRECTION DE PHASE par parité (la ligne k du champ de parité p occupe la ligne de trame 2k+p → décalage de grille yshift = +¼ / −¼ ligne de champ ; sans cette correction les deux champs seraient rendus à la même hauteur et l'image SAUTERAIT verticalement d'½ ligne à 25 Hz). Aucun peigne, jamais ; aucune latence ajoutée (un seul champ suffit).",
       "PREUVE sur du MOUVEMENT (une mire statique ne révèle rien d'un désentrelaceur). Harnais sur le VRAI script (source entrelacée champ-natif, barre mobile 32 px/champ, score de peigne = moyenne de max(0, (x[y]−x[y−1])·(x[y]−x[y+1])), signature d'extremum vertical local) : 1080i50 → 1080p50 — tissage 957,4 / bob 21,9 (×44 moins) ; → 720p50 — tissage 75,3 / bob 49,3 (le tissage voit son peigne ÉTALÉ par le redimensionnement vertical, ce qui abaisse le score sans corriger le défaut). PNG comparatifs : le tissage montre la fermeture-éclair franche sur les bords de la barre, bob une image nette et continue. A/B sur les MÊMES CHAMPS LIVE (nœud 30, mur 1080i50 mvi50, fonctions du script DÉPLOYÉ) : peigne sur la zone réellement en mouvement 975,5 (tissage) → 258,2 (bob).",
