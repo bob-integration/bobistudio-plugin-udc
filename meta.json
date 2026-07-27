@@ -1,7 +1,12 @@
 {
-  "version": "0.13.0",
-  "date": "2026-07-26",
+  "version": "0.14.0",
+  "date": "2026-07-27",
   "changes": {
+    "Index de sortie : un seul point de calcul, dans bobimxl (0.14.0)": [
+      "L'index des grains de sortie n'est plus calculé dans le plugin : il vient de bobimxl.Writer.next_index, LE point unique pour toute la flotte — grille TAI, strictement croissante, holdover. Chaque plugin réinventait sa version (compteur maison, appel direct à mxlGetCurrentIndex, convention de repli propre), avec les divergences que ça implique.",
+      "Un index de grain est une COORDONNÉE DE TEMPS, pas un numéro de séquence : docs/Timing.md du SDK MXL est normatif (GrainIndex = Timestamp / GrainDurationNs, epoch SMPTE 2059-1). Un compteur parti de 0 casse l'alignement inter-flux et rend le flux irréplicable entre nœuds.",
+      "PROPAGATION de l'origin timestamp : un plugin qui TRAITE un grain source passe open_grain(src_index=...) — le grain de sortie porte la coordonnée de son origine, ce qui garde alignées les branches de latences différentes. Pas de source (entrée absente, trame de garde) → repli sur la grille décidé par bobimxl, plus par chaque plugin."
+    ],
     "DÉSENTRELACEUR ADAPTATIF bwdif — noyau C (0.13.0)": [
       "Le dernier maillon du i → p : `deint` accepte désormais **bwdif** (en plus de bob/weave). Désentrelaceur ADAPTATIF AU MOUVEMENT, décision PAR PIXEL — le meilleur des deux mondes : zone FIXE → tissage implicite (la ligne manquante est reconstituée depuis les DEUX vrais champs → résolution verticale INTÉGRALE, aucune mollesse, là où bob interpole même le détail parfaitement combinable) ; zone en MOUVEMENT → prédiction spatiale bornée (aucun peigne, là où weave le laisse subsister). L'option n'est plus affichée DÉSACTIVÉE (0.10.0→0.12.0 la présentaient grisée avec sa raison mesurée) ; POST /params {deint:\"bwdif\"} ne renvoie plus 400.",
       "NOYAU C EMBARQUÉ (même modèle de distribution que tools/fused_resize.c) : .so pré-buildé (x86_64, -mavx2, dépendances GLIBC 2.34 max — toute la flotte trixie), EMBARQUÉ en base64 dans le script rendu, écrit dans /tmp au démarrage par écriture ATOMIQUE (tempfile+os.replace : ne jamais tronquer un .so encore mmappé → segfault), chargé par ctypes. Gardes : refus si arch ≠ x86_64 ou CPU sans AVX2 ou ABI inattendue → REPLI numpy (_bwdif_plane_np) + log ; JAMAIS un crash pour une dépendance. Le noyau w3fdif (12 taps, coefficients Jim Easterbrook/BBC) est PARALLÉLISÉ (pthreads, dépendance glibc seule — pas de libgomp) : les lignes sont indépendantes → bandes disjointes, mise à l'échelle quasi linéaire.",

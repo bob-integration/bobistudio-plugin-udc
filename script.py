@@ -1469,15 +1469,13 @@ threading.Thread(target=lambda: HTTPServer(("0.0.0.0", 8082), ControlHandler).se
 out_writer = None
 out_sig = None
 out_geo = None       # (w, h, chroma, interlacé) du Writer courant → découpage en champs
-_il_frame = 0        # compteur de TRAME (mode libre) → index de champ = trame×2 + parité
-_il_last_base = -1   # dernière base de TRAME émise (garde-fou de monotonie stricte, cf. _il_base)
 
 def open_out(out, slice_h=0):
     """(Ré)crée le Writer de sortie MXL si le format de sortie (ou slice_height) change.
     MODE TRANCHE : slice_h > 0 → le flowDef porte slice_height, libmxl publie le grain en
     N = hauteur/slice_h tranches (commit progressif) ; 0/absent → flowDef inchangé.
     ENTRELACÉ : `interlace` + cadence TRAME dans le flowDef ; libmxl alloue des grains-CHAMPS."""
-    global out_writer, out_sig, out_geo, _il_frame, _il_last_base
+    global out_writer, out_sig, out_geo
     il = _out_il(out)
     il_mode = (("interlaced_bff" if out.get("field_order") == "bff" else "interlaced_tff")
                if il else "progressive")
@@ -1491,12 +1489,10 @@ def open_out(out, slice_h=0):
         except Exception: pass
     out_writer = bobimxl.Writer(inst, SHM_OUT, int(out["width"]), int(out["height"]),
                                 str(out["chroma"]), BIT_DEPTH, fn, fd,
-                                index_mode=("tai" if GENLOCK else "free"), interlace=il_mode,
+                                interlace=il_mode,
                                 **({{"slice_height": int(slice_h)}} if slice_h else {{}}))
     out_sig = sig
     out_geo = (int(out["width"]), int(out["height"]), str(out["chroma"]), il)
-    _il_frame = 0
-    _il_last_base = -1
     log(f"sortie MXL (re)créée {{SHM_OUT}} {{out['width']}}x{{out['height']}}"
         f"{{'i' + (out.get('field_order') or '') if il else 'p'}} {{out['chroma']}} "
         f"{{fn}}/{{fd}} trames/s"
@@ -1506,18 +1502,11 @@ out_idx = 1   # compteur de frames de sortie (1 = première valide)
 
 def _il_base():
     """SORTIE ENTRELACÉE — base de TRAME des index de champ (index de champ = base×2 + parité).
-    index_mode tai → _next_index() est l'index de trame TAI de la cadence TRAME du Writer (grille
-    PTP) ; sinon compteur libre. STRICTEMENT CROISSANTE (garde-fou : une micro-dérive entre la
-    grille d'émission et la grille TAI pourrait rendre deux fois le MÊME index → on réécrirait des
-    champs DÉJÀ PUBLIÉS, donc un demi-peigne visible chez le consommateur). Base monotone ⇒ parité
-    stable dans le temps (un champ qui saute inverserait la parité = peigne permanent)."""
-    global _il_frame, _il_last_base
-    base = (int(out_writer._next_index()) if out_writer.index_mode == "tai" else _il_frame)
-    _il_frame += 1
-    if base <= _il_last_base:
-        base = _il_last_base + 1
-    _il_last_base = base
-    return base
+    Déléguée à bobimxl.Writer.next_index : grille TAI et STRICTE CROISSANCE y sont déjà garanties.
+    Cette monotonie n'est pas cosmétique ici — deux fois le même index réécrirait des champs DÉJÀ
+    PUBLIÉS (demi-peigne visible chez le consommateur), et une base non monotone inverserait la
+    parité (peigne permanent)."""
+    return out_writer.next_index()
 
 def write_field(base, p, fld):
     """Écrit UN champ (parité p) dans le grain d'index base×2 + p."""
