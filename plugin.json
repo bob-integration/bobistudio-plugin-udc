@@ -8,7 +8,7 @@
     "class": "mode-corrector",
     "oklch": "0.80 0.05 110"
   },
-  "version": "0.14.0",
+  "version": "0.15.0",
   "adapts_input": true,
   "description": "Convertisseur géométrique (up/down/cross) : adapte n'importe quelle entrée vidéo vers un format de sortie cible — résolution, frame rate, balayage (progressif ↔ entrelacé) et chroma (4:2:0/4:2:2/4:4:4). Désentrelacement i→p au choix (bob / tissage / bwdif adaptatif au mouvement, noyau C). Moteur numpy pur. Format de sortie réglable à chaud. La conversion d'espace colorimétrique est hors périmètre (plugin séparé à venir).",
   "nav": {

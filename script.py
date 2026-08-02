@@ -1536,7 +1536,7 @@ def write_out(frame_bytes, frame_size, ts=None):
             out_idx += 1
             return
         _i, gi, vw = out_writer.open_grain()       # index tai (genlock) ou compteur libre
-        vw[:len(frame_bytes)] = np.frombuffer(frame_bytes, dtype=np.uint8)
+        bobimxl.blit(vw, np.frombuffer(frame_bytes, dtype=np.uint8))
         out_writer.commit(gi)
         out_idx += 1
     except Exception:
