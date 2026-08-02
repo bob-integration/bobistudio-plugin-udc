@@ -34,6 +34,15 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 import numpy as np
 import bobimxl   # migration MXL Phase 1 : entrée via Reader, sortie via Writer
 
+
+def _mxl_lib_state():
+    """Variante libmxl réellement chargée (baseline / x86-64-v3) — diagnostic seul, ne doit
+    JAMAIS faire échouer /state."""
+    try:
+        return bobimxl.lib_info()
+    except Exception:
+        return None
+
 class RollingMs:
     def __init__(self, n=30):
         self.d = deque(maxlen=n); self.last_ns = 0
@@ -1403,6 +1412,7 @@ class ControlHandler(BaseHTTPRequestHandler):
                     "inputs_latency_ms": dict(metrics.get("inputs_latency_ms") or {{}}),
                     "log_level":        LOG_LEVEL,   # lisible en condition de macro
                     "plugin_version":   PLUGIN_VERSION,
+                    "mxl_lib":          _mxl_lib_state(),
                 }})
         else:
             self._reply(404, {{"error": "not found"}})
