@@ -1243,8 +1243,8 @@ def _bpp(chroma):
     cw, ch = _CHROMA_DIV[_norm_chroma(chroma)]
     return 1.0 + 2.0 / (cw * ch)   # 1.5 / 2.0 / 3.0
 
-V_HEADER_SIZE = 64
-V_RING_SIZE   = CONFIG.get("shm_video_ring", 10)
+# (ex-shm_video_ring/V_RING_SIZE/V_HEADER_SIZE : dimensionnaient un ancien shm maison, utilisés
+# uniquement par l'ex-input_layout ci-dessous, jamais appelée. Retiré 2026-08-09, code mort.)
 
 def _weave_grain(r, head, w, frame_h, chroma, field_order):
     """ENTRELACÉ NATIF (modèle SDK MXL) : 1 grain = 1 CHAMP (½ hauteur). Tisse les 2 grains-
@@ -1552,31 +1552,9 @@ def write_out(frame_bytes, frame_size, ts=None):
     except Exception:
         pass
 
-# ─── Détection du format d'ENTRÉE ───────────────────────────
-def input_layout(file_size, input_format):
-    """Renvoie (in_w, in_h, in_chroma, in_fps, in_frame_size) pour le shm d'entrée.
-    Priorité au descripteur injecté (input_format) ; sinon auto-détection 16:9 depuis
-    la taille du shm (chroma supposé = pipeline 422)."""
-    in_frame_size = (file_size - V_HEADER_SIZE) // V_RING_SIZE
-    if in_frame_size <= 0:
-        return None
-    fmt = input_format or {{}}
-    chroma = _norm_chroma(fmt.get("chroma"))
-    fps = int(round(float(fmt.get("fps") or 25))) or 25
-    w = int(fmt.get("width") or 0); h = int(fmt.get("height") or 0)
-    bpp = _bpp(chroma)
-    # Le descripteur est honoré s'il correspond EXACTEMENT au contenu du shm.
-    if w > 0 and h > 0 and _frame_size(w, h, chroma) == in_frame_size:
-        return w, h, chroma, fps, in_frame_size
-    # Sinon : déduit en 16:9 depuis le nombre de pixels (bpp samples × octets/échantillon).
-    px = int(in_frame_size / (bpp * _BPS))
-    if px <= 0:
-        return None
-    h2 = int(round(math.sqrt(px * 9 / 16))); h2 -= h2 % 2
-    w2 = (px // h2) if h2 else 0; w2 -= w2 % 2
-    if w2 <= 0 or h2 <= 0:
-        return None
-    return w2, h2, chroma, fps, _frame_size(w2, h2, chroma)
+# (ex-input_layout : détection de format d'un ancien shm maison d'entrée depuis sa taille de
+# fichier — jamais appelée, l'entrée passe par bobimxl (MXL) qui porte son format lui-même via
+# reader.format(). Retirée 2026-08-09, code mort.)
 
 # ─── Moteur de conversion numpy (géométrique pur) ───────────
 # Bilinéaire SÉPARABLE en POINT FIXE (banc dl360-1 : le float32 4-coins ne tenait pas 1080p50 —
