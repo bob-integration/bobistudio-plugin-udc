@@ -34,6 +34,26 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 import numpy as np
 import bobimxl   # migration MXL Phase 1 : entrée via Reader, sortie via Writer
 
+class _StageDelayNulle:
+    """Repli si le bobimxl de l'IMAGE est plus ancien que le script poussé.
+
+    `deploy.py` pousse `bobimxl.py` à côté du script (il SHADOWE celui de l'image), mais le fait
+    en BEST-EFFORT : un échec de ce push est journalisé et le déploiement continue avec le binding
+    de l'image. Sans ce repli, l'absence de `StageDelay` lèverait AttributeError à l'import et
+    tuerait le conteneur — pour une métrique manquante. Une mesure absente doit coûter la mesure,
+    pas le module. Cf. docs/reference/LATENCE_CHAINE.md.
+    """
+    def observe(self, *a, **k):
+        return False
+
+    def publish(self):
+        return None
+
+
+def _sd_new():
+    return bobimxl.StageDelay() if hasattr(bobimxl, "StageDelay") else _StageDelayNulle()
+
+
 
 def _mxl_lib_state():
     """Variante libmxl réellement chargée (baseline / x86-64-v3) — diagnostic seul, ne doit
@@ -55,6 +75,12 @@ class RollingMs:
 
 lat_in  = RollingMs()   # TRANSIT (ts_read − ts_in producteur) = arrivée
 own_lat = RollingMs()   # traitement PROPRE (conversion + maintien grille) → own_latency_ms
+# DÉLAI D'ÉTAGE en TRAMES — grandeur DISTINCTE de own_lat, qui est un temps de CALCUL. L'UDC
+# RE-CADENCE (open_grain() sans src_index) : l'écart mesuré est un vrai délai d'étage, pas un
+# zéro structurel. StageDelay refuse de publier si le writer tourne en compteur libre — le cas
+# que le commentaire « index tai (genlock) / libre » laisse justement ouvert ici.
+# Cf. docs/reference/LATENCE_CHAINE.md.
+delai_etage = _sd_new()
 
 # ─── Config injectée (contrat plugin) ───────────────────────
 CONFIG         = {config}
@@ -2010,6 +2036,7 @@ def _worker_il(my_gen, r, in_shm_name, layout, out, genlock):
                     v = lat_in.avg()
                     metrics["inputs_latency_ms"] = {{in_shm_name: v}} if v is not None else {{}}
                     metrics["own_latency_ms"] = own_lat.avg()
+                    metrics["delai_etage_trames"] = delai_etage.publish()
                 last = now; cnt = 0
 
 def _worker_slices(my_gen, r, in_shm_name, layout, out, out_frame_size, slice_h, genlock):
@@ -2062,6 +2089,7 @@ def _worker_slices(my_gen, r, in_shm_name, layout, out, out_frame_size, slice_h,
                 v = lat_in.avg()
                 metrics["inputs_latency_ms"] = {{in_shm_name: v}} if v is not None else {{}}
                 metrics["own_latency_ms"] = own_lat.avg()
+                metrics["delai_etage_trames"] = delai_etage.publish()
             last = now; cnt = 0
 
     while engine_gen == my_gen:
@@ -2085,6 +2113,7 @@ def _worker_slices(my_gen, r, in_shm_name, layout, out, out_frame_size, slice_h,
                 u0 = sarr[ny_in:ny_in + nu_in].reshape(uvh_i, uvw_i)
                 v0 = sarr[ny_in + nu_in:ny_in + 2 * nu_in].reshape(uvh_i, uvw_i)
                 _gx, gi_o, vw_o = out_writer.open_grain()   # index tai (genlock) / libre
+                delai_etage.observe(out_writer, _gx, [(r, idx)])
             except Exception:
                 last_index = idx; time.sleep(0.002); continue
             g_y = vw_o[:ysz].view(_NP_DT).reshape(oh, ow)
@@ -2331,6 +2360,7 @@ def worker(my_gen, in_path, layout, out, out_frame_size, slice_h=0):
                         v = lat_in.avg()
                         metrics["inputs_latency_ms"] = {{in_shm_name: v}} if v is not None else {{}}
                         metrics["own_latency_ms"] = own_lat.avg()
+                        metrics["delai_etage_trames"] = delai_etage.publish()
                     last = now; cnt = 0
             time.sleep(0.002)
     finally:
