@@ -10,7 +10,12 @@ window.MXLPlugins = window.MXLPlugins || {};
 window.MXLPlugins.udc = (function () {
     let EL = null, VMID = null, TOAST = () => {}, poll = null, formats = [];
     let _genlockPending = false;
-    const T = (k) => (window.t ? window.t(k) : k);   // i18n (catalogue plugin.udc.*)
+    // i18n (catalogue plugin.udc.*). `window.t` rend la CLÉ BRUTE si elle manque : on teste le
+    // retour et on retombe sur le français passé en 2e argument — jamais un code à l'écran.
+    const T = (k, repli) => {
+        const v = window.t ? window.t(k) : k;
+        return (v && v !== k) ? v : (repli !== undefined ? repli : k);
+    };
 
     const api = (path, body) => fetch(`/api/containers/${VMID}/plugin${path}`, {
         method: body === undefined ? 'GET' : 'POST',
@@ -82,10 +87,12 @@ window.MXLPlugins.udc = (function () {
         const inEl = q('.udc-in');
         if (!inEl) return;
         const d = st.input_detected;
-        if (!st.input_shm) { inEl.textContent = 'Aucune source câblée (sortie : noir). Câbler via la page Câbles.'; return; }
-        const det = d ? `${d.width}×${d.height} · ${chromaTxt(d.chroma)} · ${d.fps} fps` : 'détection…';
-        inEl.innerHTML = `Source <code>${st.input_shm}</code> — entrée ${det}` +
-            (st.converting ? ` · conversion active (${st.fps || 0} fps)` : '');
+        if (!st.input_shm) { inEl.textContent = T('plugin.udc.no_source', 'Aucune source câblée (sortie : noir). Câbler via la page Câbles.'); return; }
+        const det = d ? `${d.width}×${d.height} · ${chromaTxt(d.chroma)} · ${d.fps} fps` : T('plugin.udc.detecting', 'détection…');
+        inEl.innerHTML = T('plugin.udc.source_line', 'Source <code>{shm}</code> — entrée {det}')
+                .replace('{shm}', st.input_shm).replace('{det}', det)
+            + (st.converting ? T('plugin.udc.converting', ' · conversion active ({fps} fps)')
+                                 .replace('{fps}', st.fps || 0) : '');
     }
 
     function renderLatency(st) {
@@ -95,7 +102,7 @@ window.MXLPlugins.udc = (function () {
         const entries = Object.entries(lat);
         if (!entries.length || !st.converting) { el.textContent = ''; return; }
         const parts = entries.map(([shm, ms]) => `${shm} : ${ms} ms`);
-        el.textContent = `Latence entrée : ${parts.join(' · ')}`;
+        el.textContent = T('plugin.udc.in_latency', 'Latence entrée : {detail}').replace('{detail}', parts.join(' · '));
     }
 
     function renderOutCur(out) {
@@ -232,8 +239,8 @@ window.MXLPlugins.udc = (function () {
         };
         try {
             const r = await api('/params', body);
-            if (r.ok) { if (msg) msg.textContent = '✓ format appliqué'; TOAST('Format de sortie appliqué', 'info'); }
-            else { if (msg) msg.textContent = '✕ erreur'; }
+            if (r.ok) { if (msg) msg.textContent = T('plugin.udc.fmt_applied', '✓ format appliqué'); TOAST(T('plugin.udc.fmt_applied_toast', 'Format de sortie appliqué'), 'info'); }
+            else { if (msg) msg.textContent = T('plugin.udc.err_short', '✕ erreur'); }
         } catch (e) { if (msg) msg.textContent = '✕ ' + e.message; }
         setTimeout(() => { if (msg) msg.textContent = ''; }, 3000);
         refresh();
@@ -245,10 +252,10 @@ window.MXLPlugins.udc = (function () {
         try {
             const r = await api('/params', { genlock: enabled });
             if (r.ok) {
-                if (gMsg) gMsg.textContent = enabled ? '✓ genlock activé' : '✓ genlock désactivé';
-                TOAST(enabled ? 'Genlock activé' : 'Genlock désactivé', 'info');
+                if (gMsg) gMsg.textContent = enabled ? T('plugin.udc.genlock_on', '✓ genlock activé') : T('plugin.udc.genlock_off', '✓ genlock désactivé');
+                TOAST(enabled ? T('plugin.udc.genlock_on_toast', 'Genlock activé') : T('plugin.udc.genlock_off_toast', 'Genlock désactivé'), 'info');
             } else {
-                if (gMsg) gMsg.textContent = '✕ erreur';
+                if (gMsg) gMsg.textContent = T('plugin.udc.err_short', '✕ erreur');
                 const chk = q('.udc-genlock-chk'); if (chk) chk.checked = !enabled;
             }
         } catch (e) {
@@ -263,6 +270,12 @@ window.MXLPlugins.udc = (function () {
     return {
         async mount(el, vmid, ctx) {
             EL = el; VMID = vmid; TOAST = (ctx && ctx.toast) || (() => {});
+            // Fragment statique : traduit AVANT le premier rendu (le panneau charge ses formats
+            // ensuite, l'utilisateur voit donc l'en-tête pendant ce temps).
+            if (window.t) el.querySelectorAll('[data-i18n]').forEach(n => {
+                const v = window.t(n.dataset.i18n);
+                if (v && v !== n.dataset.i18n) n.textContent = v;
+            });
             await loadFormats();
             const btn = q('.udc-apply'); if (btn) btn.onclick = apply;
             const chk = q('.udc-genlock-chk');
