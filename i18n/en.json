@@ -37,5 +37,16 @@
   "plugin.udc.sec_input": "Input",
   "plugin.udc.sec_out_format": "Output format",
   "plugin.udc.sec_sync": "Synchronisation",
-  "plugin.udc.source_line": "Source <code>{shm}</code> — input {det}"
+  "plugin.udc.source_line": "Source <code>{shm}</code> — input {det}",
+  "type.udc.badge": "UDC",
+  "type.udc.cfg.log_level.help": "Container log verbosity. Default “Events”: notable facts (start/stop, format change, reconnection, fallback to a degraded path, an input appearing or disappearing) are ALWAYS written — after a failure the log must let you reconstruct the story, and raising the level afterwards recovers nothing. Periodic metrics (fps, counters) are NOT logged: they are already published on :8080. “Verbose” = a flamethrower, one line per frame, to be enabled only for the duration of a diagnosis (the Docker log is not rotated).",
+  "type.udc.cfg.log_level.label": "Log level",
+  "type.udc.cfg.log_level.opt.debug": "Verbose (per frame — one-off diagnosis)",
+  "type.udc.cfg.log_level.opt.error": "Errors only",
+  "type.udc.cfg.log_level.opt.info": "Events (default)",
+  "type.udc.cfg.log_level.opt.warning": "Anomalies only",
+  "type.udc.cfg.slice_mode.help": "Follows a sliced source at the head grain (band by band) to process the frame earlier (sub-frame latency). Non-sliced source or mode disabled (default) = historical behaviour. 1:1 rate conversion and progressive input only (cross-rate / interlaced stay whole-frame).",
+  "type.udc.cfg.slice_mode.label": "Slice mode (sub-frame latency)",
+  "type.udc.label": "UDC",
+  "type.udc.wire.consumes.0": "Video source"
 }

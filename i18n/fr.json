@@ -37,5 +37,16 @@
   "plugin.udc.sec_input": "Entrée",
   "plugin.udc.sec_out_format": "Format de sortie",
   "plugin.udc.sec_sync": "Synchronisation",
-  "plugin.udc.source_line": "Source <code>{shm}</code> — entrée {det}"
+  "plugin.udc.source_line": "Source <code>{shm}</code> — entrée {det}",
+  "type.udc.badge": "UDC",
+  "type.udc.cfg.log_level.help": "Verbosité du journal du conteneur. Défaut « Événements » : les faits marquants (démarrage/arrêt, changement de format, reconnexion, repli sur un chemin dégradé, entrée qui apparaît ou disparaît) sont TOUJOURS écrits — après une panne le journal doit permettre de reconstituer l'histoire, et élever le niveau après coup ne récupère rien. Les métriques périodiques (fps, compteurs) ne sont PAS journalisées : elles sont déjà publiées sur :8080. « Détaillé » = lance-flammes par trame, à n'activer que le temps d'un diagnostic (le journal Docker n'est pas roté).",
+  "type.udc.cfg.log_level.label": "Niveau de log",
+  "type.udc.cfg.log_level.opt.debug": "Détaillé (par trame — diagnostic ponctuel)",
+  "type.udc.cfg.log_level.opt.error": "Erreurs seules",
+  "type.udc.cfg.log_level.opt.info": "Événements (défaut)",
+  "type.udc.cfg.log_level.opt.warning": "Anomalies seules",
+  "type.udc.cfg.slice_mode.help": "Suit une source tranchée au grain de tête (bande par bande) pour traiter l'image plus tôt (latence sous-image). Source non tranchée ou mode désactivé (défaut) = comportement historique. Conversion 1:1 en cadence et entrée progressive seulement (cross-rate / entrelacé restent image entière).",
+  "type.udc.cfg.slice_mode.label": "Mode tranche (latence sous-image)",
+  "type.udc.label": "UDC",
+  "type.udc.wire.consumes.0": "Source vidéo"
 }
