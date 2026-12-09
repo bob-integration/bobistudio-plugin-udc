@@ -1,7 +1,10 @@
 {
-  "version": "0.17.3",
-  "date": "2026-11-09",
+  "version": "0.17.4",
+  "date": "2026-12-09",
   "changes": {
+    "Une seule façon de nommer un format vidéo (0.17.4)": [
+      "Les deux libellés de format de sortie étaient refabriqués sur place, et l'ORDRE DE TRAME était collé à l'intérieur du balayage : « 1920×1080itff50 », qui ne ressemblait à aucune autre étiquette du produit. Le libellé vient de la source unique `window.videoFormatLabel` (static/video_formats.js) et l'ordre de trame est détaché : « 1080i50 tff »."
+    ],
     "Version minimale du cœur déclarée (0.17.3)": [
       "Le manifeste déclare `requires.core_min` = 0.9.9 : l'orchestrateur refuse de l'installer sur un cœur plus ancien et le dit. Valeur = le cœur avec lequel la version précédente a été faite. Rien ne change dans le conteneur : rien à redéployer."
     ],

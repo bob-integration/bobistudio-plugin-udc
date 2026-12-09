@@ -59,7 +59,7 @@ window.MXLPlugins.udc = (function () {
         else {
             const o = document.createElement('option');
             o.value = want;
-            o.textContent = `${out.width}×${out.height}${out.scan === 'i' ? 'i' : 'p'}${out.fps} ${chromaTxt(out.chroma)} (${T('plugin.udc.current')})`;
+            o.textContent = `${window.videoFormatLabel(out)} ${chromaTxt(out.chroma)} (${T('plugin.udc.current')})`;
             o.dataset.w = out.width; o.dataset.h = out.height; o.dataset.fps = out.fps;
             o.dataset.scan = out.scan || 'p'; o.dataset.chroma = out.chroma;
             presetSel.insertBefore(o, presetSel.firstChild); presetSel.value = want;
@@ -109,8 +109,10 @@ window.MXLPlugins.udc = (function () {
         const el = q('.udc-outcur');
         if (!el) return;
         const il = out.scan === 'i';
-        const scanTxt = il ? `i${out.field_order || 'tff'}` : 'p';
-        el.textContent = `${T('plugin.udc.out_current')} : ${out.width}×${out.height}${scanTxt}${out.fps} · ${chromaTxt(out.chroma)}`;
+        // Libellé par la source unique, et l'ordre de trame À PART : il était collé dans le
+        // balayage (« 1920×1080itff50 »), ce qui ne ressemblait à aucune autre étiquette du produit.
+        const fo = il ? ` ${out.field_order || 'tff'}` : '';
+        el.textContent = `${T('plugin.udc.out_current')} : ${window.videoFormatLabel(out)}${fo} · ${chromaTxt(out.chroma)}`;
     }
 
     // ── DÉSENTRELACEMENT (i → p) ────────────────────────────────────────────────────────────
