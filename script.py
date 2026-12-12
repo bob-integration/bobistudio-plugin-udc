@@ -1369,6 +1369,23 @@ def _out_period(out):
 def _out_fps_frame(out):
     fn, fd = _out_rate_nd(out); return fn / fd
 
+
+def _fmt_name(w, h, il, fps_frame):
+    """« 1920×1080i50 » — the product's ONE spelling: size, scan letter, then rate.
+
+    `fps_frame` is a FRAME rate, which is what this script counts everywhere; an interlaced
+    format is NAMED with its FIELD count, hence the ×2 (25 interlaced frames = 50 fields).
+    Exact inverse of `_out_rate_nd`, same rule as the multiview tile chip and
+    `app/video_formats.py`. Keep the ×2 HERE: a second copy would print another number.
+    """
+    n, d = _rate_nd(fps_frame)
+    if il:
+        if d % 2 == 0: d //= 2          # even denominator: halve it rather than grow n
+        else:          n *= 2           # 25/1 → 50/1 ; 30000/1001 → 60000/1001 (29.97 → 59.94)
+    r = n / float(d)
+    return "%d×%d%s%s" % (w, h, "i" if il else "p",
+                          int(r) if abs(r - round(r)) < 1e-6 else round(r, 2))
+
 state_lock = threading.Lock()
 state = {{
     "input_shm":    CONFIG.get("input_shm") or None,
@@ -1536,9 +1553,10 @@ def open_out(out, slice_h=0):
                                 **({{"slice_height": int(slice_h)}} if slice_h else {{}}))
     out_sig = sig
     out_geo = (int(out["width"]), int(out["height"]), str(out["chroma"]), il)
-    log(f"sortie MXL (re)créée {{SHM_OUT}} {{out['width']}}x{{out['height']}}"
-        f"{{'i' + (out.get('field_order') or '') if il else 'p'}} {{out['chroma']}} "
-        f"{{fn}}/{{fd}} trames/s"
+    log(f"sortie MXL (re)créée {{SHM_OUT}} "
+        f"{{_fmt_name(out['width'], out['height'], il, fn / float(fd))}}"
+        f"{{(' ' + (out.get('field_order') or '')) if il else ''}} {{out['chroma']}} — "
+        f"{{fn}}/{{fd}} images/s"
         + (" — 2 grains-champs par trame" if il else ""), "info")
 
 out_idx = 1   # compteur de frames de sortie (1 = première valide)
@@ -2473,11 +2491,16 @@ def main():
                 th_work.start()
                 worker_active = True
                 in_w, in_h, in_chroma, in_fps, _ifs, _il = layout
-                _os = ("i" + (out.get("field_order") or "")) if _out_il(out) else "p"
                 # Changement de format d'entrée/sortie = ÉVÉNEMENT (visible par défaut).
-                log(f"UDC: {{in_w}}x{{in_h}}{{'i' if _il else 'p'}} {{in_chroma}}@{{in_fps}} → "
-                    f"{{out['width']}}x{{out['height']}}{{_os}} {{out['chroma']}}@"
-                    f"{{round(_out_fps_frame(out), 3)}} trames/s"
+                # Les deux formats sont NOMMÉS dans l'unique orthographe du produit (champs pour
+                # l'entrelacé, cf. `_fmt_name`) ; la cadence qui suit est le vocabulaire du
+                # TRANSCODEUR — des images par seconde, ce que comptent le worker et la grille de
+                # genlock — donc nommée comme telle. Elle s'écrivait « trames/s », soit l'unité
+                # des champs, alors qu'elle porte des images.
+                log(f"UDC: {{_fmt_name(in_w, in_h, _il, in_fps)}} {{in_chroma}} → "
+                    f"{{_fmt_name(out['width'], out['height'], _out_il(out), _out_fps_frame(out))}}"
+                    f"{{(' ' + (out.get('field_order') or '')) if _out_il(out) else ''}}"
+                    f" {{out['chroma']}} — {{round(_out_fps_frame(out), 3)}} images/s"
                     + (" [champ-natif]" if (_il and _out_il(out)) else "")
                     + (" [découpage en champs]" if (not _il and _out_il(out)) else "")
                     + ((f" [désentrelacement {{deint}}, "

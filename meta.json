@@ -1,7 +1,12 @@
 {
-  "version": "0.17.4",
-  "date": "2026-12-09",
+  "version": "0.17.5",
+  "date": "2026-12-12",
   "changes": {
+    "Les journaux nomment le format comme l'interface (0.17.5)": [
+      "Les deux journaux de format (changement d'entrée/sortie, (re)création de la sortie MXL) écrivaient « 1920x1080itff50 » et « 1920x1080itff » : l'ordre de trame collé dans le balayage, le « x » au lieu du « × », et pour l'un la cadence derrière un @. La correction de 0.17.4 n'avait porté que sur l'interface. Les deux disent maintenant « 1920×1080i50 tff », par une aide unique `_fmt_name` qui porte le ×2 champs.",
+      "La cadence qui suit le nom s'appelait « trames/s » alors qu'elle porte des IMAGES (c'est la cadence TRAME du worker et de la grille de genlock) : elle s'appelle « images/s ».",
+      "Garde : tests/verif_etiquette_format.py fait répondre `_fmt_name` sur la même table que le multiview (section 6c) et refuse toute autre orthographe dans les treize scripts de conteneur (section 6b). Aucun changement de comportement : seuls des journaux."
+    ],
     "Une seule façon de nommer un format vidéo (0.17.4)": [
       "Les deux libellés de format de sortie étaient refabriqués sur place, et l'ORDRE DE TRAME était collé à l'intérieur du balayage : « 1920×1080itff50 », qui ne ressemblait à aucune autre étiquette du produit. Le libellé vient de la source unique `window.videoFormatLabel` (static/video_formats.js) et l'ordre de trame est détaché : « 1080i50 tff »."
     ],
