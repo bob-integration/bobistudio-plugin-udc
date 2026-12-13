@@ -1,7 +1,11 @@
 {
-  "version": "0.17.5",
-  "date": "2026-12-12",
+  "version": "0.17.6",
+  "date": "2026-12-13",
   "changes": {
+    "Rééchantillonnage : le noyau C par défaut (0.17.6)": [
+      "`resample` vaut désormais `bilinear_fast` par défaut : le noyau C fusionné embarqué, octet-identique au bilinéaire numpy et ×3 à ×4 plus rapide. Il était optionnel depuis 0.7.0 sans raison écrite. Le repli automatique sur numpy (CPU sans AVX2, ABI, chargement) est inchangé, et le mode effectif reste publié dans GET /state (`resample_effective`).",
+      "Aide mise à jour : bwdif est disponible (noyau C depuis 0.13.0) et le mode tranche est le réglage global Réglages → MXL, pas une option de déploiement."
+    ],
     "Les journaux nomment le format comme l'interface (0.17.5)": [
       "Les deux journaux de format (changement d'entrée/sortie, (re)création de la sortie MXL) écrivaient « 1920x1080itff50 » et « 1920x1080itff » : l'ordre de trame collé dans le balayage, le « x » au lieu du « × », et pour l'un la cadence derrière un @. La correction de 0.17.4 n'avait porté que sur l'interface. Les deux disent maintenant « 1920×1080i50 tff », par une aide unique `_fmt_name` qui porte le ×2 champs.",
       "La cadence qui suit le nom s'appelait « trames/s » alors qu'elle porte des IMAGES (c'est la cadence TRAME du worker et de la grille de genlock) : elle s'appelle « images/s ».",

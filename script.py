@@ -13,7 +13,8 @@
 # index = trame×2 + parité, flowDef interlaced_tff|bff (cf. bloc « Sortie shm » plus bas). Les 4
 # combinaisons : p→p, i→p (tissage), p→i et i→i (CHAMP-NATIF) — cf. _worker_il.
 # On ne rééchantillonne JAMAIS deux champs entrelacés comme une image pleine.
-# `resample: bilinear_fast` → noyau C FUSIONNÉ embarqué (×3-4, octet-identique, repli auto).
+# `resample` : noyau C FUSIONNÉ embarqué par défaut (bilinear_fast, ×3-4, octet-identique au
+# bilinéaire numpy, repli auto sur numpy) depuis 0.17.6.
 #   Entrée : input_shm (câblable à chaud) ; le format d'entrée est INJECTÉ au câblage
 #            (input_format), avec repli auto-détection depuis la taille du shm.
 #   Sortie : {hostname}_udc ; format réglable À CHAUD via :8082/params.
@@ -149,13 +150,14 @@ GENLOCK = _gl if isinstance(_gl, bool) else str(_gl).strip().lower() in ("1", "t
 # absent/False → comportement STRICTEMENT identique à l'historique (noir sans entrée compris).
 _slm = CONFIG.get("slice_mode", False)
 SLICE_MODE = _slm if isinstance(_slm, bool) else str(_slm).strip().lower() in ("1", "true", "yes", "on")
-# Qualité du rééchantillonnage : bilinear (défaut, point fixe séparable numpy) |
-# bilinear_fast (MÊME bilinéaire, noyau C FUSIONNÉ embarqué — octet-identique, ×3-4, repli
-# AUTO sur bilinear si le noyau ne charge pas : jamais de crash pour une dépendance) |
+# Qualité du rééchantillonnage : bilinear_fast (DÉFAUT depuis 0.17.6 : bilinéaire point fixe,
+# noyau C FUSIONNÉ embarqué — octet-identique au numpy, ×3-4, repli AUTO sur bilinear si le
+# noyau ne charge pas : jamais de crash pour une dépendance) | bilinear (le même en numpy pur,
+# plus lent : ne sert plus qu'à forcer le repli) |
 # nearest (repli qualité si le budget CPU n'est pas tenu : gather pur, ~2 ms/trame
 # 1080p→720p). S'applique aux DEUX chemins (whole-frame et bandé).
-_rs = str(CONFIG.get("resample") or "bilinear").strip().lower()
-RESAMPLE = _rs if _rs in ("bilinear", "bilinear_fast", "nearest") else "bilinear"
+_rs = str(CONFIG.get("resample") or "bilinear_fast").strip().lower()
+RESAMPLE = _rs if _rs in ("bilinear", "bilinear_fast", "nearest") else "bilinear_fast"
 
 # ── DÉSENTRELACEMENT (i → p seulement ; 0.10.0) ──────────────────────────────────────────────
 #   weave = TISSAGE : les 2 champs sont recollés en une trame. Résolution verticale INTÉGRALE
